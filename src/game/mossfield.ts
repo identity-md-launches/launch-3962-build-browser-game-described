@@ -76,6 +76,21 @@ export class MossField {
     }
   }
 
+  /** Keep the stone round a point damp from now on. Moss spreads there by itself. */
+  dampen(u: number, v: number, radius: number, amount: number): void {
+    const x0 = Math.max(0, Math.floor((u - radius - U0) * PER));
+    const x1 = Math.min(FIELD_W - 1, Math.ceil((u + radius - U0) * PER));
+    const y0 = Math.max(0, Math.floor((v - radius) * PER));
+    const y1 = Math.min(FIELD_H - 1, Math.ceil((v + radius) * PER));
+    for (let y = y0; y <= y1; y += 1) {
+      for (let x = x0; x <= x1; x += 1) {
+        const k = y * FIELD_W + x;
+        const wet = amount * (1 - smooth(0.45, 1, Math.hypot(U0 + (x + 0.5) / PER - u, (y + 0.5) / PER - v) / radius));
+        if (this.open[k] && wet > this.soak[k]) this.soak[k] = wet;
+      }
+    }
+  }
+
   private index(u: number, v: number): number {
     const x = clamp(Math.floor((u - U0) * PER), 0, FIELD_W - 1);
     const y = clamp(Math.floor(v * PER), 0, FIELD_H - 1);

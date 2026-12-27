@@ -76,7 +76,17 @@ export interface Picture {
   render(renderer: THREE.WebGLRenderer): void;
   /** 0 to 1: the warmth of low sun. */
   glow: { value: number };
+  /** 0 to 1: how much the edges behind the read-outs are quietened. */
+  quiet: { value: number };
 }
+
+// Darker along the top and bottom in play, so pale read-outs hold over bright moss.
+const QUIET = `
+  uniform float uQuiet;
+  float quiet(vec2 at) {
+    float sides = 0.55 + 0.45 * smoothstep(0.12, 0.42, abs(at.x - 0.5));
+    return uQuiet * (0.62 * smoothstep(0.24, 0.03, at.y) * sides + 0.5 * smoothstep(0.86, 0.98, at.y));
+  }`;
 
 export function buildPicture(kit: Kit, scene: THREE.Scene, camera: THREE.PerspectiveCamera): Picture {
   const size = new THREE.Vector2();
@@ -91,12 +101,14 @@ export function buildPicture(kit: Kit, scene: THREE.Scene, camera: THREE.Perspec
   composer.addPass(new OutputPass());
   const picture: { value: THREE.Texture | null } = { value: null };
   const glow = { value: 0 };
+  const quiet = { value: 0 };
   composer.addPass(new ShaderPass(new THREE.ShaderMaterial({
-    uniforms: { tDiffuse: picture, uGlow: glow },
+    uniforms: { tDiffuse: picture, uGlow: glow, uQuiet: quiet },
     vertexShader: 'varying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `
       uniform sampler2D tDiffuse;
       uniform float uGlow;
+      ${QUIET}
       varying vec2 vUv;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       void main() {
@@ -107,13 +119,25 @@ export function buildPicture(kit: Kit, scene: THREE.Scene, camera: THREE.Perspec
         c = mix(vec3(light), c, 1.08);
         c = mix(c, c * vec3(1.06, 1.0, 0.9), uGlow);
         c *= 1.0 - corner * 0.42;
+        c *= 1.0 - quiet(vUv);
         c += (hash(gl_FragCoord.xy) - 0.5) / 255.0;
         gl_FragColor = vec4(c, 1.0);
       }`,
   })));
+  // At Low the passes above are skipped, so the same shade is laid over the view as one plain sheet.
+  const veil = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+    uniforms: { uQuiet: quiet }, transparent: true, depthTest: false, depthWrite: false,
+    vertexShader: 'varying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: `varying vec2 vUv;\n${QUIET}\nvoid main() { gl_FragColor = vec4(0.0, 0.0, 0.0, quiet(vUv)); }`,
+  }));
+  veil.frustumCulled = false;
+  veil.renderOrder = 1000;
+  scene.add(veil);
   return {
     glow,
+    quiet,
     render(renderer) {
+      veil.visible = kit.quality === 'low';
       if (kit.quality === 'low') { renderer.render(scene, camera); return; }
       renderer.getDrawingBufferSize(size);
       if (!size.equals(old)) { old.copy(size); composer.setSize(size.x, size.y); }

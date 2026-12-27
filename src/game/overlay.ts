@@ -1,12 +1,13 @@
 // What is drawn over the view: the day as a low arc with the sun on it and the
-// showers marked, and small signs at the edge for water, the snail and its bed.
+// showers marked, and small signs for water, seeds, earth, fireflies, the snail
+// and its bed.
 // Everything is placed in the room the kit says it leaves free.
 import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
 import { clamp } from './noise';
 import type { Shower } from './sky';
 
-export type SignKind = 'water' | 'snail' | 'home';
+export type SignKind = 'water' | 'snail' | 'home' | 'seed' | 'soil' | 'light';
 export interface Sign { kind: SignKind; at: THREE.Vector3; distance: number; urgent: boolean }
 
 const view = new THREE.Vector3();
@@ -14,9 +15,19 @@ const INK = 'rgba(247, 243, 230, 0.96)';
 const SHADE = 'rgba(17, 22, 14, 0.62)';
 const WATER = 'rgba(190, 228, 250, 0.98)';
 
+/** Something from play is still on the overlay. */
+let marked = false;
+
+/**
+ * Leave nothing on the overlay outside play. The canvas is given its size again,
+ * which empties it for certain: after a clear with no drawing behind it a
+ * browser may go on showing the last picture.
+ */
 export function clearOverlay(canvas: HTMLCanvasElement): void {
-  const ctx = canvas.getContext('2d');
-  if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!marked) return;
+  marked = false;
+  const { width } = canvas;
+  canvas.width = width;
 }
 
 function drop(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
@@ -122,6 +133,52 @@ function drawSign(ctx: CanvasRenderingContext2D, kind: SignKind, x: number, y: n
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
     }
     ctx.stroke();
+  } else if (kind === 'seed') {
+    // A tuft on the wind.
+    ctx.strokeStyle = 'rgba(255, 221, 138, 0.98)';
+    ctx.beginPath();
+    for (const a of [-0.95, -0.48, 0, 0.48, 0.95]) {
+      ctx.moveTo(x, y + size * 0.28);
+      ctx.lineTo(x + Math.sin(a) * size * 0.68, y + size * 0.28 - Math.cos(a) * size * 0.8);
+    }
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 221, 138, 0.98)';
+    ctx.beginPath();
+    ctx.ellipse(x, y + size * 0.42, size * 0.13, size * 0.24, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (kind === 'soil') {
+    // Two leaves over a line of earth.
+    ctx.strokeStyle = 'rgba(222, 178, 138, 0.98)';
+    ctx.beginPath();
+    ctx.moveTo(x - size * 0.55, y + size * 0.48);
+    ctx.lineTo(x + size * 0.55, y + size * 0.48);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(206, 228, 140, 0.98)';
+    ctx.fillStyle = 'rgba(206, 228, 140, 0.98)';
+    ctx.beginPath();
+    ctx.moveTo(x, y + size * 0.44);
+    ctx.lineTo(x, y - size * 0.05);
+    ctx.stroke();
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(x + s * size * 0.12, y - size * 0.55, x + s * size * 0.62, y - size * 0.5);
+      ctx.quadraticCurveTo(x + s * size * 0.5, y, x, y);
+      ctx.fill();
+    }
+  } else if (kind === 'light') {
+    ctx.fillStyle = 'rgba(232, 246, 130, 0.98)';
+    ctx.strokeStyle = 'rgba(232, 246, 130, 0.98)';
+    ctx.beginPath();
+    ctx.arc(x, y, size * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i / 6) * Math.PI * 2;
+      ctx.moveTo(x + Math.cos(a) * size * 0.44, y + Math.sin(a) * size * 0.44);
+      ctx.lineTo(x + Math.cos(a) * size * 0.66, y + Math.sin(a) * size * 0.66);
+    }
+    ctx.stroke();
   } else {
     ctx.strokeStyle = 'rgba(206, 228, 140, 0.98)';
     ctx.beginPath();
@@ -147,6 +204,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (state.shown < 0.02) return;
+  marked = true;
   ctx.globalAlpha = state.shown;
   const dayEnd = drawDay(ctx, layout, state.day, state.showers);
 

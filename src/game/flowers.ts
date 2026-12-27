@@ -8,7 +8,13 @@ import type { Wall, WallPoint } from './wall';
 export const MOST_FLOWERS = 560;
 const HUES = [0xffffff, 0xffd9ea, 0xfff0a8, 0xd9d2ff, 0xffb9c9, 0xcfeaff];
 
-interface Flower { u: number; v: number; grown: number; open: number; wait: number; opening: boolean }
+export interface Flower {
+  u: number; v: number; grown: number; open: number; wait: number; opening: boolean;
+  /** The middle of the open flower. */
+  at: THREE.Vector3;
+  /** A bee has been. */
+  visited: boolean;
+}
 
 function geometry(): THREE.BufferGeometry {
   const p: number[] = [];
@@ -122,7 +128,8 @@ export class Flowers {
     const hue = new THREE.Color(HUES[(palette + Math.floor(this.rand() * 2.6)) % HUES.length]);
     this.hue.setXYZ(i, hue.r, hue.g, hue.b);
     this.hue.needsUpdate = true;
-    this.all.push({ u, v, grown: 0, open: 0, wait: 0, opening: false });
+    const at = this.point.position.clone().addScaledVector(this.point.normal, 0.16).addScaledVector(way, s);
+    this.all.push({ u, v, grown: 0, open: 0, wait: 0, opening: false, at, visited: false });
     this.mesh.count = this.all.length;
     return true;
   }

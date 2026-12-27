@@ -9,7 +9,7 @@ import { seat } from './seat';
 import { shellSurface, stoneSurface } from './textures';
 import { HOME, landmarks, REACH, type Wall } from './wall';
 
-export type Mood = 'asleep' | 'roaming' | 'hiding' | 'tucked' | 'abed';
+export type Mood = 'asleep' | 'roaming' | 'hiding' | 'shaded' | 'tucked' | 'abed';
 export type Need = 'rain' | 'sun' | 'night' | null;
 
 const SHELL_TURNS = 2.6;
@@ -57,6 +57,8 @@ export interface SnailWorld {
   field: MossField;
   /** A place it would like to show the moss, or null. */
   lead: { u: number; v: number } | null;
+  /** A grown plant close by that would keep the sun and the rain off, or null. */
+  shade: { u: number; v: number } | null;
   evening: boolean;
 }
 
@@ -84,7 +86,7 @@ export class Snail {
     const skin = stoneSurface(kit);
     skin.map.repeat.set(2, 2);
     skin.bump.repeat.set(2, 2);
-    const flesh = new THREE.MeshPhysicalMaterial({ map: skin.map, bumpMap: skin.bump, bumpScale: 1.6, color: 0xd9b98c, roughness: 0.38, clearcoat: 0.5, clearcoatRoughness: 0.35 });
+    const flesh = new THREE.MeshPhysicalMaterial({ map: skin.map, bumpMap: skin.bump, bumpScale: 0.5, color: 0xffe0b4, roughness: 0.38, clearcoat: 0.5, clearcoatRoughness: 0.35 });
 
     const g = new THREE.SphereGeometry(1, 28, 16);
     const at = g.getAttribute('position');
@@ -142,6 +144,9 @@ export class Snail {
 
   settle(field: MossField, dt: number): void { this.ride += (field.heightAt(this.u, this.v) * 0.85 - this.ride) * ease(4, dt); }
 
+  /** Out and moving: it is leaving a trail. */
+  get gliding(): boolean { return this.speed > 0.15 && this.out > 0.4; }
+
   distance(u: number, v: number): number { return Math.hypot(this.u - u, this.v - v); }
 
   update(w: SnailWorld): void {
@@ -172,6 +177,15 @@ export class Snail {
       stop = 0.12;
       pace = 1.15;
       if (homeward < 0.2) this.mood = 'abed';
+    } else if (w.need !== null && w.shade) {
+      // It knows what a leaf is for.
+      goalU = w.shade.u + 0.35;
+      goalV = w.shade.v - 0.15;
+      stop = 0.3;
+      pace = 1.25;
+      const under = Math.hypot(goalU - this.u, goalV - this.v) < 0.45;
+      this.mood = under ? 'shaded' : 'roaming';
+      wantOut = under ? 0.4 : 0.8;
     } else if (w.need !== null) {
       this.mood = 'hiding';
       wantOut = 0.06;

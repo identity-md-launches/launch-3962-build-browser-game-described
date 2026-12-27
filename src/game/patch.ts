@@ -18,6 +18,8 @@ export interface Pose {
   /** 1 at the moment of a surge of growth, falling to 0. */
   surge: number;
   time: number;
+  /** Seeds in the cups. */
+  seeds: number;
 }
 
 export interface Patch { group: THREE.Group; update(dt: number, pose: Pose): void }
@@ -93,7 +95,8 @@ export function buildPatch(kit: Kit, shared: Shared): Patch {
   cupGeometry.rotateZ(-1.9).translate(0.095, 0.655, 0.03);
   const stalkMaterial = new THREE.MeshStandardMaterial({ map: leaf.map, color: 0xd8683a, roughness: 0.6 });
   const cupMaterial = new THREE.MeshStandardMaterial({ map: leaf.map, bumpMap: leaf.bump, color: 0xf0b050, roughness: 0.5, emissive: 0x7a4a10, emissiveIntensity: 0.35 });
-  const stalks: Array<{ pivot: THREE.Group; x: number; z: number; vx: number; vz: number; loose: number; restX: number; restZ: number }> = [];
+  const fullMaterial = new THREE.MeshStandardMaterial({ map: leaf.map, bumpMap: leaf.bump, color: 0xffd98a, roughness: 0.4, emissive: 0xe09a28, emissiveIntensity: 1.1 });
+  const stalks: Array<{ pivot: THREE.Group; cup: THREE.Mesh; full: number; x: number; z: number; vx: number; vz: number; loose: number; restX: number; restZ: number }> = [];
   for (let i = 0; i < STALKS; i += 1) {
     const pivot = new THREE.Group();
     const a = i * 2.39996 + 0.7;
@@ -109,7 +112,7 @@ export function buildPatch(kit: Kit, shared: Shared): Patch {
     holder.add(stalk, cup);
     pivot.add(holder);
     body.add(pivot);
-    stalks.push({ pivot, x: 0, z: 0, vx: 0, vz: 0, loose: 0.8 + rand() * 0.5, restX: Math.cos(a) * r * 0.9, restZ: Math.sin(a) * r * 0.9 });
+    stalks.push({ pivot, cup, full: 0, x: 0, z: 0, vx: 0, vz: 0, loose: 0.8 + rand() * 0.5, restX: Math.cos(a) * r * 0.9, restZ: Math.sin(a) * r * 0.9 });
   }
 
   // Dew.
@@ -147,15 +150,19 @@ export function buildPatch(kit: Kit, shared: Shared): Patch {
       const high = (1 + breath * 2 + raised * 0.25 - stretch * 0.14) * (1 + pose.surge * 0.5);
       cushion.scale.set((1 - stretch * 0.06 + breath) * swell, high, (1 + stretch * 0.16 + creep) * swell);
       coat.scale.copy(cushion.scale);
-      for (const s of stalks) {
+      stalks.forEach((s, i) => {
+        // A cup with a seed in it glows and hangs heavier.
+        const seeded = i < pose.seeds;
+        s.full += ((seeded ? 1 : 0) - s.full) * ease(7, dt);
+        s.cup.material = seeded ? fullMaterial : cupMaterial;
         const pull = 34 * s.loose;
         s.vx += (-(s.x - s.restX * (1 + raised)) * pull - s.vx * 3.6 - pose.side * 5.2 + Math.sin(t * 1.3 + s.loose * 9) * (0.6 + shared.wind.value * 3)) * dt;
         s.vz += (-(s.z - s.restZ * (1 + raised)) * pull - s.vz * 3.6 - pose.front * 5.2 + Math.cos(t * 1.1 + s.loose * 7) * (0.6 + shared.wind.value * 3)) * dt;
         s.x = clamp(s.x + s.vx * dt, -1, 1);
         s.z = clamp(s.z + s.vz * dt, -1, 1);
         s.pivot.rotation.set(s.z, 0, -s.x);
-        s.pivot.scale.setScalar(1 + pose.surge * 0.25);
-      }
+        s.pivot.scale.setScalar(1 + pose.surge * 0.25 + s.full * 0.22);
+      });
       for (let i = 0; i < BEADS; i += 1) {
         const full = clamp(pose.dew * BEADS - i, 0, 1);
         const s = full * (0.05 + 0.022 * Math.sin(i * 2.3)) * (1 + 0.05 * Math.sin(t * 3 + i));

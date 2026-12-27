@@ -43,7 +43,18 @@ export interface Shared {
   wet: { value: number };
   /** Wind, 0 to 1. */
   wind: { value: number };
+  /** A ring of light running out through the moss: where it began (u from the left end, v), how far it has got, how bright. */
+  pulse: { value: THREE.Vector4 };
+  pulseTint: { value: THREE.Color };
 }
+
+const WAVE = `
+uniform vec4 uPulse;
+float wave(vec2 place) {
+  vec2 from = place * vec2(${SPAN.toFixed(1)}, ${V1.toFixed(1)}) - uPulse.xy;
+  float off = (length(from) - uPulse.z) / (0.28 + uPulse.z * 0.1);
+  return exp(-off * off) * uPulse.w;
+}`;
 
 export function buildWallMesh(kit: Kit, wall: Wall, shared: Shared): THREE.Group {
   const stone = stoneSurface(kit);
@@ -51,6 +62,8 @@ export function buildWallMesh(kit: Kit, wall: Wall, shared: Shared): THREE.Group
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uField = shared.field;
     shader.uniforms.uWet = shared.wet;
+    shader.uniforms.uPulse = shared.pulse;
+    shader.uniforms.uPulseTint = shared.pulseTint;
     shader.vertexShader = `uniform sampler2D uField;\nvarying vec2 vPlace;\nvarying vec3 vSolid;\nvarying vec3 vSide;\n${shader.vertexShader}`.replace('#include <begin_vertex>', `
       #include <begin_vertex>
       vPlace = uv;
@@ -58,7 +71,7 @@ export function buildWallMesh(kit: Kit, wall: Wall, shared: Shared): THREE.Group
       vSide = normal;
       vec4 growth = texture2D(uField, uv);
       transformed += objectNormal * smoothstep(0.25, 0.9, growth.r) * (0.05 + 0.13 * growth.g);`);
-    shader.fragmentShader = `uniform sampler2D uField;\nuniform float uWet;\nvarying vec2 vPlace;\nvarying vec3 vSolid;\nvarying vec3 vSide;\nfloat mossy;\nfloat damp;\n${THREE_SIDES}\n${shader.fragmentShader}`
+    shader.fragmentShader = `${WAVE}\nuniform vec3 uPulseTint;\nuniform sampler2D uField;\nuniform float uWet;\nvarying vec2 vPlace;\nvarying vec3 vSolid;\nvarying vec3 vSide;\nfloat mossy;\nfloat damp;\n${THREE_SIDES}\n${shader.fragmentShader}`
       .replace('#include <map_fragment>', 'diffuseColor.rgb *= threeSides(map, vSolid).rgb * 1.25;')
       .replace('#include <bumpmap_pars_fragment>', RELIEF)
       .replace('#include <color_fragment>', `
@@ -75,7 +88,10 @@ export function buildWallMesh(kit: Kit, wall: Wall, shared: Shared): THREE.Group
       diffuseColor.rgb = mix(diffuseColor.rgb, cushion, mossy);`)
       .replace('#include <roughnessmap_fragment>', `
       #include <roughnessmap_fragment>
-      roughnessFactor = mix(mix(roughnessFactor, 0.2, damp), 0.95, mossy);`);
+      roughnessFactor = mix(mix(roughnessFactor, 0.2, damp), 0.95, mossy);`)
+      .replace('#include <emissivemap_fragment>', `
+      #include <emissivemap_fragment>
+      totalEmissiveRadiance += uPulseTint * wave(vPlace) * (0.05 + 0.34 * mossy);`);
   };
   const group = new THREE.Group();
   for (const geometry of wall.geometry) {
@@ -148,22 +164,26 @@ export function buildSprigs(kit: Kit, wall: Wall, shared: Shared): Sprigs {
     shader.uniforms.uTime = shared.time;
     shader.uniforms.uWind = shared.wind;
     shader.uniforms.uWet = shared.wet;
-    shader.vertexShader = `uniform sampler2D uField;\nuniform float uTime;\nuniform float uWind;\nattribute vec3 aPlace;\nvarying float vFresh;\n${shader.vertexShader}`.replace('#include <begin_vertex>', `
+    shader.uniforms.uPulse = shared.pulse;
+    shader.uniforms.uPulseTint = shared.pulseTint;
+    shader.vertexShader = `${WAVE}\nvarying float vWave;\nuniform sampler2D uField;\nuniform float uTime;\nuniform float uWind;\nattribute vec3 aPlace;\nvarying float vFresh;\n${shader.vertexShader}`.replace('#include <begin_vertex>', `
       #include <begin_vertex>
       vec4 growth = texture2D(uField, aPlace.xy);
       // The sprigs go first and the cushion closes in under them.
       float risen = smoothstep(0.1 + aPlace.z * 0.26, 0.34 + aPlace.z * 0.26, growth.r);
       vFresh = growth.a;
-      transformed *= risen * (0.85 + 0.62 * growth.g);
+      vWave = wave(aPlace.xy);
+      transformed *= risen * (0.85 + 0.62 * growth.g) * (1.0 + 0.45 * vWave);
       // Stand on the cushion, however deep it has grown under this sprig.
       transformed.y += smoothstep(0.25, 0.9, growth.r) * (0.035 + 0.13 * growth.g) / length(instanceMatrix[1].xyz);
       transformed.xz += vec2(sin(uTime * 1.7 + aPlace.x * 190.0), cos(uTime * 1.3 + aPlace.y * 60.0)) * uWind * 0.16 * position.y;`);
-    shader.fragmentShader = `uniform float uWet;\nvarying float vFresh;\n${shader.fragmentShader}`
+    shader.fragmentShader = `uniform vec3 uPulseTint;\nvarying float vWave;\nuniform float uWet;\nvarying float vFresh;\n${shader.fragmentShader}`
       .replace('#include <normal_fragment_begin>', SOFT_NORMAL)
       .replace('#include <color_fragment>', `
       #include <color_fragment>
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.5, 1.35, 0.9), vFresh * 0.7);
-      diffuseColor.rgb *= mix(1.0, 0.8, uWet);`);
+      diffuseColor.rgb *= mix(1.0, 0.8, uWet);`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += uPulseTint * vWave * diffuseColor.rgb * 1.1;');
   };
   const base = sprigGeometry(kit.quality === 'low' ? 6 : 8, 1);
   const point: WallPoint = { position: new THREE.Vector3(), normal: new THREE.Vector3() };

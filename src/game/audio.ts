@@ -3,7 +3,8 @@
 // are, a few slow plucked notes, and a small sound for each thing the moss does.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'grow' | 'dry' | 'bud' | 'join' | 'find' | 'wake' | 'tuck' | 'dusk' | 'dawn';
+export type SoundName = 'grow' | 'dry' | 'bud' | 'join' | 'find' | 'wake' | 'tuck' | 'dusk' | 'dawn'
+  | 'shelter' | 'seed' | 'plant' | 'sprout' | 'aim' | 'light' | 'door' | 'wren';
 
 export interface SoundState {
   rain: number;
@@ -12,6 +13,8 @@ export interface SoundState {
   speed: number;
   /** 0 to 1: how green the wall is. */
   green: number;
+  /** 0 to 1: how near the bees are. */
+  bees: number;
 }
 
 export interface Sound {
@@ -101,6 +104,23 @@ export function createSound(kit: Kit): Sound {
     lfo.start();
   }
 
+  // Bees: two low reeds a little out of tune, wavering.
+  const bees = ctx.createGain();
+  bees.gain.value = 0;
+  const soft = ctx.createBiquadFilter();
+  soft.type = 'lowpass';
+  soft.frequency.value = 720;
+  bees.connect(soft);
+  soft.connect(dry);
+  const reeds = [168, 187].map((pitch) => {
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.value = pitch;
+    o.connect(bees);
+    o.start();
+    return o;
+  });
+
   // A pad so quiet it is felt more than heard.
   const pad = ctx.createGain();
   pad.gain.value = 0;
@@ -181,6 +201,7 @@ export function createSound(kit: Kit): Sound {
   };
 
   let blown = 0;
+  let nextOwl = 9;
   let nextBird = 1.5;
   let nextNote = 4;
   let nextChord = 0;
@@ -201,11 +222,19 @@ export function createSound(kit: Kit): Sound {
       to(patter.gain, state.rain * 0.14);
       to(creep.gain, Math.min(1, state.speed) * 0.014, 0.12);
       to(crickets, Math.max(0, state.night - 0.15) * 0.0065, 1.5);
+      to(bees, state.bees * 0.011, 0.5);
+      reeds.forEach((o, i) => o.frequency.setTargetAtTime((i ? 187 : 168) * (1 + 0.07 * Math.sin(blown * (2.3 + i)) + 0.04 * Math.sin(blown * 5.7)), now, 0.1));
       to(pad, 0.03 + state.green * 0.025, 2);
       warmth.frequency.setTargetAtTime(420 + 520 * (1 - state.night) * (1 - state.rain * 0.5), now, 2);
 
       nextBird -= dt * (1 - state.rain * 0.92) * (1 - Math.min(1, state.night * 1.3));
       if (nextBird <= 0) { bird(now + 0.02); nextBird = 0.7 + Math.random() * 4.5; }
+      nextOwl -= dt * state.night;
+      if (nextOwl <= 0) {
+        nextOwl = 9 + Math.random() * 8;
+        const side = Math.random() * 1.6 - 0.8;
+        [0, 0.62, 0.86, 1.06].forEach((at, i) => tone(392, now + at, i === 3 ? 0.8 : i === 0 ? 0.42 : 0.17, 0.016, { to: 372, side, echo: 1.6, attack: 0.05 }));
+      }
       nextChord -= dt;
       if (nextChord <= 0) {
         nextChord = 15;
@@ -247,6 +276,29 @@ export function createSound(kit: Kit): Sound {
       } else if (name === 'tuck') {
         [7, 5, 4, 2].forEach((s, i) => pluck(note(s), now + i * 0.17, 0.045));
         brush(now, 1.1, 1400, 500, 0.03);
+      } else if (name === 'shelter') {
+        brush(now, 0.42, 900, 2400, 0.045);
+        tone(note(4), now, 0.5, 0.03, { to: note(5), glide: 0.18, attack: 0.03 });
+      } else if (name === 'seed') {
+        [11, 13].forEach((s, i) => pluck(note(s), now + i * 0.07, 0.036, 0.2));
+      } else if (name === 'plant') {
+        tone(150, now, 0.24, 0.13, { to: 82, glide: 0.12, echo: 0.3 });
+        brush(now, 0.35, 420, 900, 0.05);
+        [4, 7].forEach((s, i) => pluck(note(s), now + 0.16 + i * 0.12, 0.04));
+      } else if (name === 'sprout') {
+        [2, 4, 7, 9, 11].forEach((s, i) => pluck(note(s), now + i * 0.15, 0.036, (i - 2) * 0.25));
+      } else if (name === 'aim') {
+        [5, 7, 9, 12, 14].forEach((s, i) => { pluck(note(s), now + i * 0.09, 0.044, (i - 2) * 0.2); pluck(note(s - 5), now + i * 0.09, 0.02); });
+      } else if (name === 'light') {
+        tone(note(12), now, 1.1, 0.026, { to: note(14), glide: 0.3, attack: 0.04, echo: 1.3 });
+      } else if (name === 'door') {
+        [9, 12].forEach((s, i) => pluck(note(s), now + i * 0.14, 0.04, i * 0.4 - 0.2));
+      } else if (name === 'wren') {
+        // A great deal of song for so small a bird.
+        for (let i = 0; i < 22; i += 1) {
+          const f = 4200 + 900 * Math.sin(i * 1.9) + (i > 9 && i < 17 ? 700 : 0);
+          tone(f, now + i * 0.062, 0.05, 0.011, { to: f * (i % 2 ? 1.18 : 0.86), side: -0.35, echo: 0.9, attack: 0.006 });
+        }
       } else if (name === 'dusk') {
         [0, 4, 7, 9].forEach((s, i) => pluck(note(s), now + i * 0.42, 0.055));
       } else {

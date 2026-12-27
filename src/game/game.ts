@@ -1,27 +1,38 @@
 // The day itself: what the moss can do, what the weather and the snail do
-// meanwhile, and what is said about it. The wall is in wall.ts, the moss on it
-// in mossfield.ts and mossy.ts, the player in patch.ts, the snail in snail.ts.
+// meanwhile, and what is said about it.
+//
+// Everything there is to do feeds something else. Water gives dew, and dew is
+// growth. Buds open in rain; bees come to open flowers and leave seeds; a seed
+// set in earth becomes a plant that keeps the stone damp, shelters the snail and
+// brings fireflies. A sheltered snail leaves a trail for moss to follow. At dusk
+// the fireflies can be carried to its door.
 import * as THREE from 'three';
 import type { Game, InputState, Kit } from '../platform/kit/types';
+import { Aims, type AimId } from './aims';
 import { Air } from './air';
 import { createSound } from './audio';
 import { Finds } from './finds';
+import { Fireflies, type Perch } from './fireflies';
 import { Flowers } from './flowers';
 import { buildGarden } from './garden';
+import { button, hour, objective } from './guide';
 import { buildSprigs, buildWallMesh, type Shared } from './mossy';
 import { MossField } from './mossfield';
-import { clamp, ease, makeRng, smooth } from './noise';
+import { clamp, ease, makeRng, mix, smooth } from './noise';
 import { clearOverlay, drawOverlay, type Sign } from './overlay';
 import { buildPatch } from './patch';
+import { Plants } from './plants';
 import { seat } from './seat';
+import { Seeds } from './seeds';
 import { buildSky, skyReflections, type Shower } from './sky';
 import { Snail, type Need } from './snail';
 import { Springs } from './springs';
 import { buildPicture, Follow } from './view';
-import { buildWall, HOME, landmarks, REACH, type WallPoint } from './wall';
+import { Visitors } from './visitors';
+import { buildWall, HOME, landmarks, REACH, U0, type WallPoint } from './wall';
 
 /** Seconds from dawn to the first stars. */
-const DAY = 300;
+const DAY = 390;
 const SPEED = 1.1;
 const MOSS_SPEED = 1.8;
 const SURGE_COST = 0.34;
@@ -31,6 +42,14 @@ const AT_DAWN = 3;
 const AFTER_RAIN = 3;
 const FINDS = 6;
 const SHELTER_SECONDS = 3;
+/** Seeds the cups will hold. */
+const CUPS = 5;
+const SEED_REACH = 1.05;
+const PLANT_REACH = 1.25;
+/** How far off the snail will notice a plant to shelter under. */
+const SHADE_REACH = 7;
+/** The part of the day when fireflies begin to come out. */
+const FIREFLIES = 0.8;
 
 interface Surge { u: number; v: number; reach: number; age: number }
 
@@ -41,7 +60,7 @@ export function setup(kit: Kit): Game {
 
   const wall = buildWall();
   const field = new MossField();
-  const shared: Shared = { field: { value: field.texture }, time: { value: 0 }, wet: { value: 0 }, wind: { value: 0.3 } };
+  const shared: Shared = { field: { value: field.texture }, time: { value: 0 }, wet: { value: 0 }, wind: { value: 0.3 }, pulse: { value: new THREE.Vector4(0, 0, 0, 0) }, pulseTint: { value: new THREE.Color() } };
   const sky = buildSky(kit, scene);
   const sprigs = buildSprigs(kit, wall, shared);
   scene.add(buildWallMesh(kit, wall, shared), sprigs.group, buildGarden(kit, wall, shared));
@@ -51,7 +70,12 @@ export function setup(kit: Kit): Game {
   const springs = new Springs(wall, shared);
   const finds = new Finds(kit, wall);
   const air = new Air(kit, wall);
-  scene.add(patch.group, snail.group, flowers.mesh, springs.group, finds.group, air.group);
+  const plants = new Plants(kit, wall, shared);
+  const seeds = new Seeds();
+  const visitors = new Visitors(kit, wall);
+  const fireflies = new Fireflies(wall, air);
+  const aims = new Aims();
+  scene.add(patch.group, snail.group, flowers.mesh, springs.group, finds.group, plants.group, seeds.mesh, visitors.group, fireflies.group, air.group);
   const sound = createSound(kit);
   const follow = new Follow(camera, wall);
   const picture = buildPicture(kit, scene, camera);
@@ -66,6 +90,9 @@ export function setup(kit: Kit): Game {
   const WATER = new THREE.Color(0.6, 0.85, 1);
   const PETAL = new THREE.Color(1, 0.86, 0.8);
   const GOLD = new THREE.Color(1, 0.82, 0.4);
+  const EARTH = new THREE.Color(0.62, 0.4, 0.24);
+  const FIRE = new THREE.Color(0.9, 1, 0.35);
+  const SILVER = new THREE.Color(0.8, 0.9, 1);
 
   let u = 0;
   let v = 1.5;
@@ -101,19 +128,73 @@ export function setup(kit: Kit): Game {
   let speaking = 0;
   let sorted = 0;
   let passed = 0;
+  /** Seeds in the cups, and seeds on their way to them. */
+  let carried = 0;
+  let coming = 0;
+  let hasGrown = false;
+  let held = false;
+  let hourShown = '';
+  let lastFrame = 0;
+  let pulseAge = 9;
+  let pulsePower = 0;
 
   const say = (text: string, seconds = 5) => { if (lines.length < 3) lines.push({ text, seconds }); };
+  /** For what is happening now: said next, before anything waiting. */
+  const now = (text: string, seconds = 5) => { lines.unshift({ text, seconds }); lines.length = Math.min(lines.length, 3); speaking = Math.min(speaking, 1); };
   const once = (id: string, text: string, seconds = 5) => { if (!told.has(id)) { told.add(id); say(text, seconds); } };
   const joined = (): number => springs.all.filter((s) => s.joined).length;
   const found = (): number => finds.all.filter((f) => f.found).length;
   const spread = (): number => Math.floor(field.share * 100);
-  const score = (): number => Math.round(field.share * 3000) + flowers.opened * 8 + joined() * 150 + found() * 100 + sheltered * 200;
-  const button = (input: InputState, name: string, key: string, pad: string): string => (input.device === 'touch' ? name : input.device === 'gamepad' ? pad : key);
+  const score = (): number => Math.round(field.share * 3000) + flowers.opened * 8 + joined() * 150 + found() * 100 + sheltered * 200 + plants.setToday * 120 + fireflies.count('door') * 60 + aims.met * 250;
+
+  /** A ring of light running out through the moss from (uu, vv). */
+  const pulse = (uu: number, vv: number, tint: THREE.Color, power = 1) => {
+    shared.pulse.value.set(uu - U0, vv, 0, 0);
+    shared.pulseTint.value.copy(tint);
+    pulseAge = 0;
+    pulsePower = kit.reducedMotion ? power * 0.45 : power;
+  };
+  const reach = (id: AimId, count: number) => {
+    const met = aims.note(id, count);
+    if (!met) return;
+    sound.play('aim');
+    pulse(u, v, GOLD, 1.3);
+    wall.at(u, v, here);
+    air.puff(here.position, here.normal, 30, 1.3, GOLD);
+    say(aims.met === aims.all.length ? 'That is every aim for today. The rest of the light is yours.' : met.line, 5);
+  };
 
   flowers.onOpen = (order, at) => {
     if (!playing) return;
     sound.bloom(order);
     air.puff(at, lift, 3, 0.35, PETAL);
+  };
+  visitors.onSeed = (flower) => {
+    if (!playing) return;
+    air.puff(flower.at, lift, 5, 0.3, GOLD);
+    once('bee', 'A bee has been here, and left a seed. Creep close to take it up.', 6);
+  };
+  visitors.onWren = () => { if (playing) sound.play('wren'); };
+  plants.onGrown = (p) => {
+    if (!playing) return;
+    sound.play('sprout');
+    pulse(p.u, p.v, GREEN, 1.2);
+    air.puff(spot.copy(p.at).addScaledVector(lift, 1.6), lift, 26, 0.9, PETAL);
+    if (p.today) once('grown', p.kind === 'wallflower' ? 'The wallflower is out. The snail can shelter under it now.' : p.kind === 'harebell' ? 'The harebells are out. The snail can shelter under them now.' : 'The strawberry is in fruit. The snail can shelter under it now.', 5);
+  };
+  fireflies.onCaught = (at, riding) => {
+    sound.play('light');
+    surgeGlow = Math.max(surgeGlow, 0.45);
+    pulse(u, v, FIRE, 0.7);
+    air.puff(at, lift, 8, 0.4, FIRE);
+    if (riding === 1) once('firefly', 'It has settled in your cups. Take it to the snail\'s hollow, and any others you meet.', 6);
+  };
+  fireflies.onDoor = (at, count) => {
+    sound.play('door');
+    pulse(HOME.u, HOME.v, GOLD, 0.9);
+    air.puff(at, lift, 12, 0.5, GOLD);
+    once('door', 'A light over the snail\'s door.', 4);
+    reach('lights', count);
   };
   springs.onDrip = (s) => {
     if (!playing) return;
@@ -127,7 +208,7 @@ export function setup(kit: Kit): Game {
     const shift = () => (random() - 0.5) * 0.04;
     const a = 0.18 + shift();
     const b = 0.52 + shift();
-    const c = 0.77 + shift() * 0.4;
+    const c = 0.72 + shift() * 0.4;
     showers = [{ from: a, to: a + 0.11, strength: 1 }, { from: b, to: b + 0.12, strength: 1 }, { from: c, to: c + 0.07, strength: 0.65 }];
     heat = { from: 0.355, to: b - 0.07 };
     field.clear();
@@ -135,6 +216,11 @@ export function setup(kit: Kit): Game {
     finds.lay(random, FINDS);
     flowers.clear();
     air.clear();
+    seeds.clear();
+    visitors.clear();
+    fireflies.clear();
+    carried = 0;
+    coming = 0;
     surges.length = 0;
     palette = Math.floor(random() * 6);
   };
@@ -151,6 +237,15 @@ export function setup(kit: Kit): Game {
     return made;
   };
 
+  /** Places a firefly might come to: grown plants first, then flowers, then ferns, then the ledge. */
+  const perches = (): Perch[] => {
+    const out: Perch[] = plants.grown.map((p) => ({ u: p.u, v: p.v }));
+    for (let i = 0; i < flowers.all.length; i += 9) if (flowers.all[i].opening) out.push(flowers.all[i]);
+    if (out.length < 8) for (const s of springs.all) if (s.joined) out.push(s);
+    if (out.length < 12) for (const off of [-9, -6, -3, 3, 6, 9]) { const uu = clamp(u + off, -REACH + 1, REACH - 1); out.push({ u: uu, v: landmarks.lowerTop(uu) + 0.4 }); }
+    return out;
+  };
+
   /** Everything that moves whether or not anyone is playing. */
   const live = (dt: number, front: number, side: number) => {
     clock += dt;
@@ -165,27 +260,31 @@ export function setup(kit: Kit): Game {
     flowers.update(dt, sky.rain, u, v);
     springs.update(dt, clock);
     finds.update(dt);
+    plants.update(dt, sky.rain, field);
+    pulseAge += dt;
+    shared.pulse.value.z = pulseAge * 5.2;
+    shared.pulse.value.w = pulsePower * (1 - smooth(0.15, 1.2, pulseAge));
     picture.glow.value = smooth(0.72, 0.88, day) * (1 - smooth(0.93, 1, day)) + (1 - smooth(0, 0.12, day)) * 0.7;
+    picture.quiet.value += ((playing ? 1 - smooth(0.96, 0.99, day) : 0) - picture.quiet.value) * ease(2, dt);
     kit.renderer.toneMappingExposure = 1.02 + sky.night * 0.65;
     scene.environmentIntensity = 0.32 * (1 - sky.night * 0.6);
     surgeGlow = Math.max(0, surgeGlow - dt * 1.6);
     seat(patch.group, wall, u, v, heading, 0.08, ease(7, dt));
-    patch.update(dt, { side, front, dew, shelter, surge: kit.reducedMotion ? surgeGlow * 0.4 : surgeGlow, time: clock });
+    wall.at(u, v, here);
+    visitors.update({ dt, time: clock, day, rain: sky.rain, night: sky.night, focus: follow.focus, u, v, flowers, seeds, plants });
+    seeds.update(dt, clock, air);
+    const most = day > FIREFLIES && sky.rain < 0.1 ? 4 + Math.min(4, plants.grown.length) + Math.min(3, Math.floor(flowers.opened / 70)) : 0;
+    fireflies.update({ dt, time: clock, most, u, v, stand: here.position, normal: here.normal, perches, playing });
+    patch.update(dt, { side, front, dew, shelter, seeds: carried, surge: kit.reducedMotion ? surgeGlow * 0.4 : surgeGlow, time: clock });
     air.update(dt, follow.focus, u, sky.rain, 1 - sky.night, smooth(0.86, 0.95, day));
   };
 
-  const chooseObjective = (): string => {
-    const awake = snail.mood !== 'asleep';
-    if (day > 0.955) return 'The stars are coming out';
-    if (need === 'night' && awake && !spellDone) return bedMade ? 'The snail is going to bed' : 'Line the snail\'s hollow with moss';
-    if (need === 'sun' && awake && !spellDone) return 'Shelter the snail from the sun';
-    if (sky.rain > 0.3) return need === 'rain' && awake && !spellDone && flowers.opened > 11 ? 'Shelter the snail from the rain' : 'It is raining: bloom';
-    if (joined() === 0) return 'Creep toward the dripping water';
-    if (!awake) return 'Wake the snail on the ledge';
-    if (springs.all.some((s) => s.running && !s.joined)) return `Follow the drips: ${joined()} of ${springs.all.length}`;
-    if (joined() < springs.all.length && flowers.all.length - flowers.opened < 24) return 'Set buds, ready for the rain';
-    return found() < finds.all.length ? 'Look for things left on the wall' : 'Green the last of the stone';
-  };
+  const chooseObjective = (input: InputState): string => objective({
+    input, day, rain: sky.rain, need, awake: snail.mood !== 'asleep', abed: snail.mood === 'abed', spellDone, bedMade, hasGrown,
+    drips: joined(), dripsRunning: springs.all.filter((s) => s.running).length, dripsInAll: springs.all.length,
+    buds: flowers.all.length, opened: flowers.opened, seeds: carried, ripe: seeds.ripe.length, planted: plants.setToday, room: plants.empty(u, v) !== null,
+    wild: fireflies.count('wild'), riding: fireflies.count('riding'), finds: finds.all.length - found(),
+  });
 
   const finish = () => {
     final = score();
@@ -194,21 +293,26 @@ export function setup(kit: Kit): Game {
     sound.play('dusk');
     days += 1;
     kit.store.set('days', days);
+    const today = plants.all.filter((p) => p.today).map((p) => p.id);
+    // Three of them live through the night and come up again tomorrow.
+    kit.store.set('garden', (today.length > 0 ? today : plants.all.filter((p) => p.planted).map((p) => p.id)).slice(-3).join(','));
     const abed = snail.mood === 'abed' || snail.mood === 'tucked';
     const blooms = flowers.opened;
+    const lights = fireflies.count('door');
+    const rest = lights > 1 ? `with ${lights} fireflies over its door` : lights === 1 ? 'with a firefly over its door' : 'and the stone is cool';
     kit.end({
       won: true,
-      title: abed ? 'Goodnight, snail' : blooms >= 40 ? 'The wall is in flower' : 'A good day for moss',
+      title: aims.met === aims.all.length ? 'As good a day as moss can have' : abed ? 'Goodnight, snail' : blooms >= 40 ? 'The wall is in flower' : 'A good day for moss',
       reason: abed
-        ? 'The snail is asleep, the stone is cool, and the wall is a little greener than it was at dawn.'
-        : 'The sun is down, the stone is cool, and the wall is a little greener than it was at dawn.',
+        ? `The snail is asleep, ${rest}. The wall is greener than it was at dawn.`
+        : `The sun is down${lights > 0 ? `, and ${lights === 1 ? 'a firefly hangs' : `${lights} fireflies hang`} over the snail\'s hollow` : ' and the stone is cool'}. The wall is greener than it was at dawn.`,
       results: [
+        { label: 'Aims met', value: `${aims.met}/${aims.all.length}` },
         { label: 'Wall covered', value: `${spread()}%` },
-        { label: 'Flowers opened', value: String(blooms) },
         { label: 'Drips reached', value: `${joined()}/${springs.all.length}` },
+        { label: 'Flowers opened', value: String(blooms) },
+        { label: 'Seeds planted', value: String(plants.setToday) },
         { label: 'Snail sheltered', value: String(sheltered) },
-        { label: 'Things found', value: `${found()}/${finds.all.length}` },
-        { label: 'Days on the wall', value: String(days) },
       ],
     });
   };
@@ -227,6 +331,8 @@ export function setup(kit: Kit): Game {
     for (let i = 0; i < 26; i += 1) bloomAround(3, 2.4);
     for (const s of springs.all) { s.joined = field.coverAt(s.u, s.v) > 0.5; s.age = 9; }
     for (const f of flowers.all) { f.opening = true; f.grown = 1; f.open = 1; }
+    plants.lay([2, 4, 5, 6]);
+    for (const p of plants.all) if (p.planted) p.grow = 0.99;
     snail.reset(u + 1.35, v + 0.12);
     snail.mood = 'roaming';
     snail.out = 1;
@@ -274,11 +380,24 @@ export function setup(kit: Kit): Game {
       seat(patch.group, wall, u, v, heading, 0.08);
       sound.play('dawn');
       sorted = 0;
+      hasGrown = false;
+      held = false;
+      hourShown = '';
+      lastFrame = performance.now();
+      aims.clear();
+      const kept = kit.store.get('garden');
+      const again = typeof kept === 'string' ? kept.split(',').map(Number).filter((id) => plants.all.some((p) => p.id === id)) : [];
+      plants.lay(again.slice(0, 3));
       say(days === 0 ? 'You are a patch of moss. There is no hurry. Listen for dripping water.' : `Day ${days + 1} on the wall. The water has moved in the night. Listen for it.`, 6);
+      say(again.length > 0 ? 'What you planted yesterday has come up again. Today\'s five aims are on the counters.' : 'There are five small aims for the day, on the counters. None of them has to be met.', 6);
     },
     update(dt: number, input: InputState) {
       if (!playing) return;
-      day = Math.min(1, day + dt / DAY);
+      // The kit shortens a slow frame's step. The day does not, or it would run long on a slow machine.
+      const clockNow = performance.now();
+      const real = (clockNow - lastFrame) / 1000;
+      lastFrame = clockNow;
+      day = Math.min(1, day + (real > dt && real < 0.6 ? real : dt) / DAY);
       const closing = smooth(0.962, 0.997, day);
 
       // Look, then steer by what is on the screen: up is up the wall, or away over the coping.
@@ -292,6 +411,8 @@ export function setup(kit: Kit): Game {
       const flat = Math.hypot(wu, wv);
       const tucking = input.held('secondary');
       shelter = tucking ? 1 : 0;
+      if (tucking && !held) { sound.play('shelter'); pulse(u, v, GREEN, 0.4); }
+      held = tucking;
       if (flat > 0.001) {
         const own = clamp(field.coverAt(u + (wu / flat) * 0.7, v + (wv / flat) * 0.7), 0, 1);
         const pace = (SPEED + (MOSS_SPEED - SPEED) * own) * Math.min(1, moving) * (tucking ? 0.3 : 1) * (1 - closing);
@@ -323,6 +444,8 @@ export function setup(kit: Kit): Game {
         dew = Math.max(0, dew - SURGE_COST);
         surgeGlow = full ? 1 : 0.5;
         surgeWait = 0.45;
+        hasGrown = true;
+        pulse(u, v, GREEN, full ? 1 : 0.35);
         sound.play(full ? 'grow' : 'dry');
         wall.at(u, v, here);
         air.puff(here.position, here.normal, full ? 26 : 9, 1.1, GREEN);
@@ -344,10 +467,62 @@ export function setup(kit: Kit): Game {
         if (made > 0) {
           surgeGlow = Math.max(surgeGlow, 0.35);
           sound.play('bud');
+          if (pulseAge > 0.5) pulse(u, v, PETAL, 0.4);
           if (!raining) once('bud', 'Buds. They will wait here and open when it rains.', 5);
         } else if (input.pressed('use')) {
           sound.play('dry');
+          surgeGlow = Math.max(surgeGlow, 0.2);
           once('full', 'No room for more flowers here. Creep on a little.', 4);
+        }
+      }
+
+      reach('flowers', flowers.opened);
+
+      // Seeds: taken up in passing, set in earth on purpose.
+      if (carried + coming < CUPS && seeds.gather(u, v, SEED_REACH, patch.group.position, () => {
+        coming -= 1;
+        carried += 1;
+        surgeGlow = Math.max(surgeGlow, 0.5);
+        sound.play('seed');
+        pulse(u, v, GOLD, 0.45);
+        once('seed', `A seed. Look for a pocket of dark earth, and use ${button(input, 'Plant', 'Space', 'A')} beside it.`, 6);
+      })) coming += 1;
+      if (input.pressed('jump')) {
+        const near = plants.empty(u, v);
+        if (carried > 0 && near && near.distance < PLANT_REACH) {
+          const p = near.pocket;
+          carried -= 1;
+          p.planted = true;
+          p.today = true;
+          p.grow = 0;
+          p.grown = false;
+          surgeGlow = Math.max(surgeGlow, 0.6);
+          sound.play('light');
+          const count = plants.setToday;
+          seeds.fly(patch.group.position, p.at, () => {
+            sound.play('plant');
+            pulse(p.u, p.v, GOLD, 1.1);
+            air.puff(p.at, lift, 16, 0.6, EARTH);
+            once('plant', 'Set. It will be grown in under a minute, sooner if it rains, and moss will close in round it.', 6);
+            reach('planted', count);
+          });
+        } else if (carried > 0 && !near) {
+          // Every pocket is taken: let it go over the moss, and buds come up where it falls.
+          carried -= 1;
+          bloomAround(9, 1.4);
+          surgeGlow = Math.max(surgeGlow, 0.6);
+          sound.play('seed');
+          sound.play('bud');
+          pulse(u, v, GOLD, 0.8);
+          wall.at(u, v, here);
+          air.puff(here.position, here.normal, 22, 0.9, GOLD);
+          once('scatter', 'Every pocket of earth is full, so the seed goes to the moss. Buds will come up where it falls.', 6);
+        } else {
+          sound.play('dry');
+          surgeGlow = Math.max(surgeGlow, 0.25);
+          pulse(u, v, EARTH, 0.35);
+          if (carried === 0) once('empty', 'No seeds yet. Bees leave them on open flowers, after the rain.', 5);
+          else once('no earth', 'No earth just here. Follow the leaf sign to a pocket of it.', 5);
         }
       }
 
@@ -367,6 +542,7 @@ export function setup(kit: Kit): Game {
         dew = Math.min(1, dew + 0.6);
         surgeGlow = 1;
         sound.play('join');
+        pulse(s.u, s.v, WATER, 1.3);
         air.puff(s.at, lift, 34, 1.2, WATER);
         const n = joined();
         const left = springs.all.length - n;
@@ -374,6 +550,7 @@ export function setup(kit: Kit): Game {
         else if (left === 0) say('That is every drip on the wall. Ferns are uncurling at all of them.', 5);
         else if (springs.all.every((o) => o.joined || !o.running)) say('A fern is uncurling here. There will be more water after the rain.', 5);
         else say('A fern is uncurling here.', 3);
+        reach('drips', n);
       }
 
       // Things left on the wall.
@@ -381,21 +558,25 @@ export function setup(kit: Kit): Game {
         if (f.found || Math.hypot(f.u - u, f.v - v) > 0.95) continue;
         f.found = true;
         sound.play('find');
+        pulse(f.u, f.v, GOLD, 0.8);
         air.puff(f.object.position, lift, 18, 0.8, GOLD);
         say(f.line, 5);
       }
 
       // The snail and the weather.
-      const next: Need = day > 0.86 ? 'night' : sky.rain > 0.35 ? 'rain' : day > heat.from && day < heat.to ? 'sun' : null;
+      const next: Need = day > 0.85 ? 'night' : sky.rain > 0.35 ? 'rain' : day > heat.from && day < heat.to ? 'sun' : null;
       if (next !== need) {
         need = next;
         snail.shelter = 0;
         spellDone = false;
         if (snail.mood !== 'asleep') {
           const hold = button(input, 'Shelter', 'the right mouse button or G', 'the left trigger');
-          if (need === 'sun') say(`The sun is high and the snail has drawn in. Go to it and hold ${hold}.`, 6);
-          if (need === 'rain' && !told.has('shelter')) say(`Every drop is as big as the snail's head. Hold ${hold} beside it.`, 6);
-          if (need === 'night') say(field.coverAt(HOME.u, HOME.v) > 0.5 ? 'It is getting cool. The snail is going to its hollow.' : 'It is getting cool. The snail would like a bed of moss in its hollow.', 6);
+          const roof = plants.shade(snail.u, snail.v);
+          const covered = roof !== null && roof.distance < SHADE_REACH;
+          if (need === 'sun' && covered) now('The sun is high. The snail is making for the shade of what you planted.', 6);
+          else if (need === 'sun') now(`The sun is high and the snail has drawn in. Go to it and hold ${hold}.`, 6);
+          if (need === 'rain' && !covered && !told.has('shelter')) now(`Every drop is as big as the snail's head. Hold ${hold} beside it.`, 6);
+          if (need === 'night') now(field.coverAt(HOME.u, HOME.v) > 0.5 ? 'It is getting cool. The snail is going to its hollow.' : 'It is getting cool. The snail would like a bed of moss in its hollow.', 6);
         }
       }
       if (sky.rain > 0.25) {
@@ -408,20 +589,31 @@ export function setup(kit: Kit): Game {
         say('A snail. It will follow the moss, and it knows where things are.', 5);
       }
       const lead = need === null && sheltered > 0 ? finds.nearest(snail.u, snail.v) : null;
-      snail.update({ dt, time: clock, playerU: u, playerV: v, sheltering: tucking, need, field, lead, evening: day > 0.86 });
-      if (snail.mood === 'tucked' && snail.distance(u, v) < 1.1) {
+      const leaf = plants.shade(snail.u, snail.v);
+      const shade = leaf && leaf.distance < SHADE_REACH ? leaf.pocket : null;
+      snail.update({ dt, time: clock, playerU: u, playerV: v, sheltering: tucking, need, field, lead, shade, evening: day > 0.85 });
+      if ((snail.mood === 'tucked' && snail.distance(u, v) < 1.1) || snail.mood === 'shaded') {
         snail.shelter += dt;
         if (!spellDone && need !== null && snail.shelter >= SHELTER_SECONDS) {
           spellDone = true;
           sheltered += 1;
-          told.add('shelter');
           sound.play('tuck');
+          pulse(snail.u, snail.v, SILVER, 0.9);
           air.puff(snail.group.position, lift, 20, 0.7, GOLD);
-          say(need === 'sun' ? 'Cool and green under here. The snail is content.' : need === 'rain' ? 'Dry under the fronds. The snail is content.' : 'Warm enough. The snail is content.', 4);
+          if (!told.has('shelter')) { told.add('shelter'); say('The snail is content. It will leave a silver trail now, and moss will follow it.', 6); }
+          else if (snail.mood === 'shaded') say('The snail is content under what you planted.', 4);
+          else say(need === 'sun' ? 'Cool and green under here. The snail is content.' : need === 'rain' ? 'Dry under the fronds. The snail is content.' : 'Warm enough. The snail is content.', 4);
         }
       }
+      if (sheltered > 0 && snail.gliding) {
+        field.dampen(snail.u, snail.v, 0.45, 0.9);
+        field.grow(snail.u, snail.v, 0.75, dt * 2, dt * 0.4);
+        if (Math.random() < dt * 9) air.puff(snail.group.position, lift, 1, 0.12, SILVER);
+      }
+      reach('snail', sheltered);
       if (!bedMade && field.coverAt(HOME.u, HOME.v) > 0.55) {
         bedMade = true;
+        pulse(HOME.u, HOME.v, GREEN, 0.9);
         say('A dry hollow, lined with moss. A good place for a snail to sleep.', 5);
       }
       if (snail.mood === 'abed' && !spellDone) {
@@ -430,12 +622,14 @@ export function setup(kit: Kit): Game {
         sound.play('tuck');
         say('The snail is in bed.', 4);
       }
-      if (day > 0.9) once('evening', 'The light is going. You can see a long way from the top of the wall.', 6);
+      if (fireflies.count('wild') > 0) once('evening', 'Fireflies are coming out over what has grown. Creep up to one.', 6);
 
       // The stalks feel the moss turn as well as go.
       live(dt, Math.cos(heading) * du + Math.sin(heading) * dv, Math.sin(heading) * du - Math.cos(heading) * dv);
-      follow.place(u, v, dt, false, 1 + closing * 1.7, 0, closing * 0.1);
-      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, speed: creeping, green: field.share });
+      // The last look back is at the snail's door, if there is something to see there.
+      const homing = snail.mood === 'abed' || fireflies.count('door') > 0 ? smooth(0, 0.6, closing) : 0;
+      follow.place(mix(u, HOME.u, homing), mix(v, HOME.v, homing), dt, false, 1 + closing * (homing > 0 ? 0.75 : 1.7), 0, closing * 0.1);
+      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, speed: creeping, green: field.share, bees: visitors.hum });
 
       // One line at a time, in order.
       speaking -= dt;
@@ -444,22 +638,32 @@ export function setup(kit: Kit): Game {
         if (line) { kit.hud.say(line.text, line.seconds); speaking = line.seconds + 0.6; }
       }
       const hud = kit.hud;
-      hud.objective(chooseObjective());
+      hud.objective(chooseObjective(input));
       hud.meter('dew', 'Dew', dew);
-      hud.counter('moss', 'Moss', `${spread()}%`);
-      hud.counter('flowers', 'Flowers', String(flowers.opened));
-      hud.counter('drips', 'Drips', `${joined()}/${springs.all.length}`);
+      hud.meter('seeds', 'Seeds', carried / CUPS);
+      hud.meter('moss', 'Wall covered', field.share);
+      if (hour(day) !== hourShown) { hourShown = hour(day); hud.meter('day', hourShown, null); }
+      hud.meter('day', hourShown, day);
+      for (const aim of aims.all) hud.counter(aim.id, aim.label, `${aim.count}/${aim.need}`);
 
+      // Signs, in order of what matters: at most five at once.
       signs.length = 0;
-      const dry = springs.all.filter((s) => s.running && !s.joined).map((s) => ({ s, d: Math.hypot(s.u - u, s.v - v) })).sort((a, b) => a.d - b.d).slice(0, 2);
-      for (const { s, d } of dry) signs.push({ kind: 'water', at: s.at, distance: d, urgent: false });
       const apart = snail.distance(u, v);
-      const calls = need !== null && !spellDone && snail.mood !== 'abed';
-      if (snail.mood !== 'asleep' && (apart > 4.5 || (calls && apart > 1.4))) signs.push({ kind: 'snail', at: snail.group.position, distance: apart, urgent: calls });
-      if (day > 0.72 && !bedMade) {
+      const calls = need !== null && !spellDone && snail.mood !== 'abed' && snail.mood !== 'shaded';
+      if (snail.mood !== 'asleep' && snail.mood !== 'abed' && (apart > 4.5 || (calls && apart > 1.4))) signs.push({ kind: 'snail', at: snail.group.position, distance: apart, urgent: calls });
+      const riding = fireflies.count('riding');
+      if ((day > 0.72 && !bedMade) || riding > 0) {
         wall.at(HOME.u, HOME.v, here);
-        signs.push({ kind: 'home', at: here.position, distance: Math.hypot(HOME.u - u, HOME.v - v), urgent: false });
+        signs.push({ kind: 'home', at: here.position, distance: Math.hypot(HOME.u - u, HOME.v - v), urgent: riding > 0 && day > 0.92 });
       }
+      const fly = fireflies.nearest(u, v);
+      if (fly) signs.push({ kind: 'light', at: fly.fly.at, distance: fly.distance, urgent: false });
+      const soil = carried > 0 ? plants.empty(u, v) : null;
+      if (soil) signs.push({ kind: 'soil', at: soil.pocket.at, distance: soil.distance, urgent: soil.distance < PLANT_REACH });
+      const ripe = carried + coming < CUPS && !fly ? seeds.nearest(u, v) : null;
+      if (ripe) signs.push({ kind: 'seed', at: ripe.flower.at, distance: ripe.distance, urgent: false });
+      const water = springs.all.filter((s) => s.running && !s.joined).map((s) => ({ s, d: Math.hypot(s.u - u, s.v - v) })).sort((a, b) => a.d - b.d);
+      for (const { s, d } of water.slice(0, clamp(5 - signs.length, 0, 2))) signs.push({ kind: 'water', at: s.at, distance: d, urgent: false });
       drawOverlay(hud.canvas, hud.layout(), { camera, day, showers, signs, time: clock, still: kit.reducedMotion, shown: 1 - closing });
 
       if (day >= 1 && !ended) finish();
@@ -478,7 +682,7 @@ export function setup(kit: Kit): Game {
       follow.yaw = Math.sin(title * 0.07) * 0.32 * sway + (ended ? 0 : 0.14);
       follow.pitch = Math.sin(title * 0.05 + 1) * 0.05 * sway;
       follow.place(u, v, dt, false, ended ? 2.7 : wide ? 0.92 : 1.05, wide ? (ended ? 3.6 : 1.5) : 0, ended ? 0.1 : 0);
-      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, speed: 0, green: field.share });
+      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, speed: 0, green: field.share, bees: visitors.hum });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
@@ -489,7 +693,8 @@ export function setup(kit: Kit): Game {
         health: 1,
         stats: {
           mossPercent: spread(), flowersOpen: flowers.opened, budsWaiting: flowers.all.length - flowers.opened,
-          dripsReached: joined(), thingsFound: found(), snailSheltered: sheltered, dewPercent: Math.round(dew * 100),
+          dripsReached: joined(), thingsFound: found(), snailSheltered: sheltered, seedsCarried: carried, seedsRipe: seeds.ripe.length,
+          seedsPlanted: plants.setToday, plantsGrown: plants.grown.length, firefliesOut: fireflies.count('wild'), firefliesCarried: fireflies.count('riding'), lightsAtDoor: fireflies.count('door'), aimsMet: aims.met, dewPercent: Math.round(dew * 100),
           alongWall: Math.round((u + REACH) * 10) / 10, upWall: Math.round(v * 10) / 10,
         },
       };

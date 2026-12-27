@@ -70,6 +70,8 @@ export class Air {
   private readonly sizes: Float32Array;
   private readonly points: THREE.Points;
   private readonly scale = { value: 600 };
+  /** Steady lights to draw this frame: x, y, z, size, r, g, b, strength. */
+  private readonly lamps: number[] = [];
   private readonly rings: THREE.InstancedMesh;
   private readonly ringAge: number[] = [];
   private readonly ringAt: THREE.Matrix4[] = [];
@@ -92,9 +94,10 @@ export class Air {
     this.rainMesh.visible = false;
 
     this.most = kit.quality === 'low' ? 240 : 620;
-    this.places = new Float32Array(this.most * 3);
-    this.looks = new Float32Array(this.most * 4);
-    this.sizes = new Float32Array(this.most);
+    const room = this.most + 60;
+    this.places = new Float32Array(room * 3);
+    this.looks = new Float32Array(room * 4);
+    this.sizes = new Float32Array(room);
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.BufferAttribute(this.places, 3));
     pg.setAttribute('aLook', new THREE.BufferAttribute(this.looks, 4));
@@ -113,6 +116,11 @@ export class Air {
     if (this.motes.length >= this.most) return;
     const span = m.span ?? 1;
     this.motes.push({ x: m.x, y: m.y, z: m.z, vx: m.vx ?? 0, vy: m.vy ?? 0, vz: m.vz ?? 0, life: span, span, size: m.size ?? 0.08, r: m.r ?? 1, g: m.g ?? 1, b: m.b ?? 1, lift: m.lift ?? 0 });
+  }
+
+  /** A soft glow at a point, for this frame only. */
+  lamp(x: number, y: number, z: number, size: number, r: number, g: number, b: number, strength: number): void {
+    if (this.lamps.length < 60 * 8) this.lamps.push(x, y, z, size, r, g, b, strength);
   }
 
   /** A soft puff of specks, off the wall. */
@@ -159,7 +167,8 @@ export class Air {
       this.mote({ x: centre.x + (Math.random() - 0.5) * 11, y: centre.y + (Math.random() - 0.4) * 6, z: centre.z + Math.random() * 4, vx: 0.12 + Math.random() * 0.2, vy: 0.04, vz: (Math.random() - 0.5) * 0.15, span: 4 + Math.random() * 3, size: 0.02, r: 1.3, g: 1.1, b: 0.7 });
     }
     if (Math.random() < dt * 7 * dusk * (1 - rain)) {
-      this.mote({ x: centre.x + (Math.random() - 0.5) * 18, y: Math.max(0.6, centre.y + (Math.random() - 0.6) * 7), z: centre.z + (Math.random() - 0.3) * 8, vx: (Math.random() - 0.5) * 0.5, vy: 0.12 + Math.random() * 0.2, vz: (Math.random() - 0.5) * 0.5, span: 3.5 + Math.random() * 3, size: 0.085, r: 2.4, g: 2.6, b: 0.7 });
+      // Far ones, over the meadow. The ones that can be gathered are in fireflies.ts.
+      this.mote({ x: centre.x + (Math.random() - 0.5) * 30, y: Math.max(0.6, centre.y + (Math.random() - 0.5) * 8), z: centre.z - 7 - Math.random() * 10, vx: (Math.random() - 0.5) * 0.5, vy: 0.12 + Math.random() * 0.2, vz: (Math.random() - 0.5) * 0.5, span: 3.5 + Math.random() * 3, size: 0.085, r: 2.4, g: 2.6, b: 0.7 });
     }
 
     this.kit.renderer.getDrawingBufferSize(this.size);
@@ -183,6 +192,13 @@ export class Air {
       this.sizes[n] = p.size * 2;
       n += 1;
     }
+    for (let i = 0; i < this.lamps.length; i += 8) {
+      this.places.set([this.lamps[i], this.lamps[i + 1], this.lamps[i + 2]], n * 3);
+      this.looks.set([this.lamps[i + 4], this.lamps[i + 5], this.lamps[i + 6], this.lamps[i + 7]], n * 4);
+      this.sizes[n] = this.lamps[i + 3] * 2;
+      n += 1;
+    }
+    this.lamps.length = 0;
     const pg = this.points.geometry;
     pg.setDrawRange(0, n);
     pg.getAttribute('position').needsUpdate = true;
@@ -190,5 +206,5 @@ export class Air {
     pg.getAttribute('aSize').needsUpdate = true;
   }
 
-  clear(): void { this.motes.length = 0; }
+  clear(): void { this.motes.length = 0; this.lamps.length = 0; }
 }
