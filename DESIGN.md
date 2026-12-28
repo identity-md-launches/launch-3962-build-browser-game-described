@@ -1,6 +1,6 @@
 # Moss: design
 
-The implemented design of the game in `src/game`, and what was checked. Stage 2 of 3.
+The implemented design of the game in `src/game`, and what was checked. Stage 3 of 3.
 
 ## Overview
 
@@ -33,6 +33,7 @@ and `v` runs up the lower face, over the ledge, up the upper face and over the c
 | `garden.ts`, `sky.ts`, `air.ts` | Surroundings, the light of the day, rain, specks and soft glows |
 | `view.ts` | Camera and post-processing |
 | `overlay.ts`, `audio.ts` | HUD canvas drawing, all sound |
+| `foliage.ts` | The material for everything thin that grows or flies, and how light comes through it |
 | `textures.ts`, `noise.ts`, `seat.ts` | Painted surfaces, noise, setting things down on the wall |
 
 ### How things feed one another
@@ -145,13 +146,50 @@ overlap. Words for controls follow the device in use (`button` in `game.ts`).
 | upright | 390x844, 320x640 |
 | short | 844x390, 800x450, 640x360 |
 
+## Materials
+
+One look runs through everything: rounded stone, narrow leaves, and light that comes through them.
+
+- Every surface is painted once in `textures.ts` and shared (`shared`): stone, turf, bark, leaf mass, shell, and
+  for thin things `blade`, `petal` and `down`. Each caller gets its own texture over the same picture, so it can
+  repeat it as it likes without painting it again.
+- Anything thin comes from `leafMaterial(kit, skin, look)` in `foliage.ts`: moss 0.78 rough, grass 0.7, ferns 0.62,
+  wall flowers 0.55 to 0.66, wings 0.7, seeds 0.9. Pass its shader through `thin` so both sides light alike and
+  sun from behind shows through. At Low the same picture is lit by a cheaper material.
+- Stone and the cushion under the moss are read from three sides, with a second, finer layer of colour and relief.
+- `skyReflections` (`sky.ts`) is `scene.environment`, so dew, shell, brass and wet stone reflect the same sky.
+- Petals are round-ended: six triangles each on the wall flowers, five on the wallflower.
+
+## Sound
+
+All of it is made in `audio.ts` and goes through one soft compressor into `kit.audio.out`.
+
+- **Bed, always on:** air, leaves, a slow pad. By day birds; by night crickets and an owl. The chords change from
+  `CHORDS` to `LATE` at 0.8 of the day.
+- **Music:** short phrases from `PHRASES`, slower in rain and evening and more frequent as the wall greens.
+- **Weather:** hiss, patter and single drops on stone and leaf (`raindrop`); far thunder ahead of some showers
+  (`thunder`); a rising phrase when the rain ends.
+- **Events:** one sound for each action and event (`SoundName`), a note for every flower, a drop for every drip,
+  louder nearby and placed left or right.
+
 ## Elevation & Depth
 
 - Two small point lights, dark until evening: one over the moss for fireflies carried, one at the snail's door.
 - One shadow-casting sun, a hemisphere light, a generated environment, and fog that thickens at dawn
   and in rain.
+- From 0.8 of the day the sun swings low across the wall and then behind it. Evening and dusk have more fill and
+  exposure (`KEYS` in `sky.ts`, `toneMappingExposure` in `game.ts`) so the moss still reads against the sky.
+- Trees behind the meadow wear their leaves low; only the two great trees and the bushes cast shade.
 - Bloom is low (strength 0.22), followed by a light grade with darker corners. Quality Low skips both.
 - HUD marks have no shadows, only the `SHADE` backing. The kit's panel supplies its own border and shadow.
+
+## Performance
+
+- Moss sprigs are kept in no particular order, and lengths of wall far along from the player draw as few as a third
+  of theirs (`sort` in `mossy.ts`). Bare lengths are not drawn.
+- Shaders for rain, bees and dusk are made at the start (`warm` in `view.ts`) so nothing should stutter when it first appears.
+- High drew 0.87 to 1.15 million triangles and 124 to 170 draw calls in the frames looked at; Low drew about
+  0.47 million and 95 to 104.
 
 ## Shapes
 
@@ -185,71 +223,74 @@ leaves. On the HUD: a pill for the day, 13px-radius discs for signs.
 
 ## Validation
 
-Checked on 27 December 2026 for stage 2, against the final source and the export in `dist/`.
+Checked on 28 December 2026 for stage 3. Commands, whole days and the design probe ran on the final source or its
+export. Five pictures came from the final source: the title, sunlit moss with bees, and play with the full
+display at 1280x720, 390x844 and 844x390. The rest came from builds made while finishing.
 
 ### Commands
 
 | Command | Result |
 | --- | --- |
 | `npm ci` | Installed from the lockfile, no change to it |
-| `npm run build` | Passes. Source check clean (26 files), then the Vite build |
+| `npm run build` | Passes. Source check clean (27 files), then the Vite build |
 | `npx tsc --noEmit` | No errors |
-| `taste.mjs` on the export with drawing stubbed out | 14 of 16 checks pass; see findings |
+| `taste.mjs` on the export, drawing stubbed out | 14 of 16 checks pass; the two that fail are in the findings |
 
-Headless Chromium here has no GPU, so WebGL ran in software. Whole days were played by a script outside
-the delivery, in a build of the same source that also reported where things were. It stepped the game
-20 times a simulated second, pressed real keys, and drew only the frames it captured.
+Headless Chromium here has no GPU, so WebGL ran in software. A script outside the delivery played whole days with
+real key, touch and controller events in a build of the same source that also reported where things were, stepping
+the game 20 times a second and leaving the drawing out. Separate runs drew single frames to look at.
 
 ### What was exercised
 
-- **Length.** 390 seconds played by the script, 390 with no input, and 390 on a machine held to 5
-  frames a second. Progress never fell in the day it was watched. All ended as won, with health 1.
-- **Aims.** A busy script met all five. So did one that did nothing for two thirds of the time. A day
-  with no input met none, lost nothing and ended with its own summary.
-- **Each link, one at a time.** Drip gives dew; Grow spends it; buds wait and open in rain; bees leave
-  seeds; creeping close takes one up; planting damps the stone and moss closes in with nobody near; the
-  snail shelters under a grown plant by itself; its trail grows moss; a firefly is carried and hung; a
-  seed with no earth left becomes buds.
-- **Answers.** Plant with no seed says why. Shelter raises and lowers the fronds, and the snail comes under.
-- **Next day.** "Play again" starts from zero, with three of yesterday's plants up.
-- **The export itself**, in real time with drawing stubbed out: touch play at 390 wide, a button for each
-  of the four actions, pause holds the day, resume goes on without a jump, sound gives a signal.
-- Quality Low with reduced motion, set from the Settings screen, for a whole day.
-- No console errors. The kit logs one warning about a retired shadow type.
+| Input | View | Result of a whole day |
+| --- | --- | --- |
+| Keyboard | 1280x720 | Won, 5 of 5 aims, no errors |
+| Touch | 390x844 | Won, 5 of 5 aims, no errors |
+| Controller (simulated) | 844x390 | Won, 5 of 5 aims, no errors |
+
+The keyboard day was on the final source; the touch and controller days came before the last changes to light, leaf
+colour, distant trees and one end-screen heading.
+
+- **Overlay.** Every 100 to 150 steps of those days, the overlay's pixels were read inside each of the kit's pieces and
+  along the edges of the view. None were found, no kit pieces overlapped, and none left the view.
+- **Frames looked at.** Title, dawn, rain, after rain, noon, coping, evening, dusk and the closing view at High; two at Low.
+- **The export itself**, in real time at 390 wide: title, Controls, Play, all four action buttons, pause and resume. It
+  asked for its own three files and nothing else.
+- **Sound**, metered from the real audio graph: never silent in any state. Peaks 0.09 to 0.24 in play, 0.41 with forty
+  flowers opening in one moment.
 
 ### Better Interface review
 
 | Domain | Status | Notes |
 | --- | --- | --- |
-| Accessibility | Checked in part | Every sign has its own shape; reduced motion dims the pulse and holds signs still; all four actions work by key and touch. No screen reader, native zoom, controller or physical device this time |
-| Layout | Checked | Viewports in the table above, seen in play; probe finds no overflow at 320, 390 or 1440 |
-| Writing | Checked | Every new line read against what it does in play |
-| Typography | Checked in part | Title screen by probe; in-play text by eye |
-| Colors | Checked in part | Probe passes 4.5:1 on the title panel. In-play text sits over a moving scene and was not measured |
+| Accessibility | Checked in part | Every sign has its own shape; reduced motion dims the pulse and holds signs still; all actions work by key, touch and controller. No screen reader, native zoom or physical device |
+| Layout | Checked | Three layouts above; probe finds no overflow at 320, 390 or 1440 |
+| Writing | Checked | Lines read in the order a whole day says them |
+| Typography | Checked in part | Screens by probe; in-play text by eye |
+| Colors | Checked in part | Probe passes contrast on the title panel. In-play text over the moving scene was not measured |
 | UI | Checked in part | Default and focused states. Hover states were not looked at |
 
 | Severity | Finding | Outcome |
 | --- | --- | --- |
-| High | The day ran long whenever frames were slow, because the kit shortens a slow frame's step | Fixed: the day follows the clock (`game.ts:397`) |
-| Medium | The last picture of the day arc could stay behind the end screen | Fixed: the overlay is emptied for certain when play ends (`overlay.ts:26`) |
-| Medium | Meters and counters were hard to read over bright moss | Fixed: quieter edges (`view.ts:84`) and a lighter accent (`index.ts:14`) |
-| Medium | Lines about sun and rain waited behind older ones and arrived late | Fixed: they are said next (`game.ts:143`) |
-| Medium | A busy player fills every pocket by midday, and later seeds had no use | Fixed: a seed now scatters as buds when there is no earth (`game.ts:510`), and seeds ripen more slowly |
-| Low | Pockets of earth stood up from the wall like pots | Fixed: flatter and paler (`plants.ts:234`) |
-| Low | Result values wrapped in a short view | Fixed: shorter values (`game.ts:310`) |
+| High | Evening and dusk were so dark that the moss was hard to read | Fixed: `sky.ts:19`, `game.ts:269` |
+| Medium | Setup painted the same stone and leaves several times over, which delayed the title | Fixed: `textures.ts:28` |
+| Medium | Moss, grass, petals and wings had no texture or roughness of their own | Fixed: `foliage.ts` |
+| Medium | The wren was a dark lump at dawn | Fixed: its own plumage colours, `visitors.ts:138` |
+| Medium | Trees behind the wall were bare grey columns | Fixed: `garden.ts:277` |
+| Low | Bald, smooth patches of cushion showed between sprigs | Reduced: lower cushion and finer grain, `mossy.ts` |
+| Low | The heading for a day with every aim met wrapped on a short view and pushed the buttons down | Fixed: `game.ts:305` |
 | Low | The kit's title panel has both a border and a shadow | Open: `src/platform/shell.css` is protected |
 | Medium | No favicon, description, `og:title` or `og:image` | Open: see below |
 
 ### Limitations
 
-- **Share tags.** `index.html` has only a title, which the kit sets to "Moss" at run time. The request
-  asks for the other tags and also forbids editing any file outside `src/game`. The file was left alone.
-- **README.** It already covers install, preview and rebuild. For the same reason it was not edited, so
-  it still describes the template's sample game.
-- **Frame rate was not measured.** That needs a real GPU. At High the frames looked at had 1.1 to 1.5
-  million triangles and 130 to 180 draw calls; at Low about 0.8 million and 75 to 90. Game code took
-  about 1.1 ms a frame here at the busiest hour.
-- The scripts knew where everything was. No person has played this stage, so pace and difficulty are judged from them.
-- Sound was checked for a signal, not by ear.
+- **Frame rate was not measured.** That needs a real GPU; the 30 frames a second target is unconfirmed.
+- **Share tags.** `index.html` has only a title, which the kit sets to "Moss" at run time. The request asks for the
+  other tags and also forbids editing any file outside `src/game`, so the file was left alone.
+- **README.** It covers install, running and rebuilding, but has no command for previewing the export and still
+  describes the template's sample game. It was not edited, for the same reason.
+- No person has played this or listened to it. Pace is judged from scripts that knew where everything was, and sound from its levels.
+- Low quality with reduced motion was looked at in two frames this stage, not played for a whole day.
+- A day with no input was last run in stage 2; nothing in the rules of play has changed since.
 
-Status: complete for stage 2, except the share tags above.
+Status: complete for stage 3, except the share tags above and an unmeasured frame rate.

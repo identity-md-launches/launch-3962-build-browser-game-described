@@ -4,9 +4,10 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { fernMaterial, frondGeometry } from './garden';
-import { SOFT_NORMAL, sprigGeometry, type Shared } from './mossy';
+import { leafMaterial, thin } from './foliage';
+import { sprigGeometry, type Shared } from './mossy';
 import { clamp, ease, makeRng, mix, noise2 } from './noise';
-import { leafSurface } from './textures';
+import { leafSurface, petalSurface } from './textures';
 
 export interface Pose {
   /** Speed over the wall, in units a second, split into the patch's own sideways and forward. */
@@ -51,13 +52,13 @@ export function buildPatch(kit: Kit, shared: Shared): Patch {
 
   // Sprigs all over the mound, brighter than the moss it leaves behind.
   const count = kit.quality === 'low' ? 170 : 340;
-  const sprigs = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0x3c5a10, emissiveIntensity: 0.35 });
+  const sprigs = leafMaterial(kit, 'blade', { roughness: 0.66, emissive: 0x3c5a10, emissiveIntensity: 0.35 });
   sprigs.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = shared.time;
     shader.vertexShader = `uniform float uTime;\n${shader.vertexShader}`.replace('#include <begin_vertex>', `
       #include <begin_vertex>
       transformed.xz += vec2(sin(uTime * 2.1 + instanceMatrix[3].x * 9.0), cos(uTime * 1.7 + instanceMatrix[3].z * 9.0)) * 0.09 * position.y;`);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', SOFT_NORMAL);
+    shader.fragmentShader = thin(shader.fragmentShader);
   };
   const coat = new THREE.InstancedMesh(sprigGeometry(8, 1), sprigs, count);
   const matrix = new THREE.Matrix4();
@@ -116,7 +117,7 @@ export function buildPatch(kit: Kit, shared: Shared): Patch {
   }
 
   // Dew.
-  const beadMaterial = new THREE.MeshPhysicalMaterial({ color: 0xbfdce4, roughness: 0.03, metalness: 0, transparent: true, opacity: 0.45, envMapIntensity: 4, clearcoat: 1, emissive: 0x7fb0bd, emissiveIntensity: 0.06 });
+  const beadMaterial = new THREE.MeshPhysicalMaterial({ bumpMap: petalSurface(kit).bump, bumpScale: 0.15, color: 0xbfdce4, roughness: 0.03, metalness: 0, transparent: true, opacity: 0.45, envMapIntensity: 4, clearcoat: 1, emissive: 0x7fb0bd, emissiveIntensity: 0.06 });
   const beadGeometry = new THREE.SphereGeometry(1, 16, 12);
   const beads: THREE.Mesh[] = [];
   for (let i = 0; i < BEADS; i += 1) {
@@ -129,7 +130,7 @@ export function buildPatch(kit: Kit, shared: Shared): Patch {
   }
 
   // The fronds raised over the snail.
-  const canopy = new THREE.InstancedMesh(frondGeometry(), fernMaterial(shared), FRONDS);
+  const canopy = new THREE.InstancedMesh(frondGeometry(), fernMaterial(kit, shared), FRONDS);
   canopy.castShadow = true;
   canopy.frustumCulled = false;
   for (let i = 0; i < FRONDS; i += 1) canopy.setColorAt(i, tint.setHSL(0.22, 0.6, 0.62));

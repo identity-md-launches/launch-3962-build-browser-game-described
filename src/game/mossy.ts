@@ -3,7 +3,8 @@
 // sprigs, planted once, that rise out of the stone as the moss reaches them.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { makeRng, noise2 } from './noise';
+import { leafMaterial, LEAF_UV, thin } from './foliage';
+import { makeRng, mix, noise2, smooth } from './noise';
 import type { MossField } from './mossfield';
 import { stoneSurface } from './textures';
 import { SPAN, U0, V1, landmarks, REACH, type Wall, type WallPoint } from './wall';
@@ -19,10 +20,11 @@ const THREE_SIDES = `
 const RELIEF = `
   uniform sampler2D bumpMap;
   uniform float bumpScale;
+  float heightAt(vec3 at) { return threeSides(bumpMap, at).x + threeSides(bumpMap, at * 4.3).x * mix(0.3, 0.6, mossy); }
   vec2 dHdxy_fwd() {
-    float here = threeSides(bumpMap, vSolid).x;
-    float fade = 1.0 - mossy * 0.6;
-    return bumpScale * fade * vec2(threeSides(bumpMap, vSolid + dFdx(vSolid)).x - here, threeSides(bumpMap, vSolid + dFdy(vSolid)).x - here);
+    float here = heightAt(vSolid);
+    float fade = 1.0 - mossy * 0.35;
+    return bumpScale * fade * vec2(heightAt(vSolid + dFdx(vSolid)) - here, heightAt(vSolid + dFdy(vSolid)) - here);
   }
   vec3 perturbNormalArb(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDirection) {
     vec3 vSigmaX = normalize(dFdx(surf_pos.xyz));
@@ -70,7 +72,7 @@ export function buildWallMesh(kit: Kit, wall: Wall, shared: Shared): THREE.Group
       vSolid = position * 0.238;
       vSide = normal;
       vec4 growth = texture2D(uField, uv);
-      transformed += objectNormal * smoothstep(0.25, 0.9, growth.r) * (0.05 + 0.13 * growth.g);`);
+      transformed += objectNormal * smoothstep(0.25, 0.9, growth.r) * (0.03 + 0.1 * growth.g);`);
     shader.fragmentShader = `${WAVE}\nuniform vec3 uPulseTint;\nuniform sampler2D uField;\nuniform float uWet;\nvarying vec2 vPlace;\nvarying vec3 vSolid;\nvarying vec3 vSide;\nfloat mossy;\nfloat damp;\n${THREE_SIDES}\n${shader.fragmentShader}`
       .replace('#include <map_fragment>', 'diffuseColor.rgb *= threeSides(map, vSolid).rgb * 1.25;')
       .replace('#include <bumpmap_pars_fragment>', RELIEF)
@@ -81,10 +83,13 @@ export function buildWallMesh(kit: Kit, wall: Wall, shared: Shared): THREE.Group
       mossy = smoothstep(0.42, 0.74, growth.r + (grain - 0.6) * 0.5);
       float fine = threeSides(map, vSolid * 3.1).g;
       damp = clamp(max(growth.b, uWet * 0.75), 0.0, 1.0);
+      // Grain close to, so the stone holds up when the view comes near it.
+      diffuseColor.rgb *= 0.62 + 0.62 * fine;
       diffuseColor.rgb *= mix(1.0, 0.5, damp);
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.8, 1.0, 0.72), growth.b * 0.6);
-      vec3 cushion = mix(vec3(0.02, 0.04, 0.008), vec3(0.13, 0.23, 0.04), fine * fine * 1.3);
-      cushion = mix(cushion, vec3(0.24, 0.36, 0.05), growth.a * 0.6);
+      float pile = threeSides(map, vSolid * 9.7).g;
+      vec3 cushion = mix(vec3(0.032, 0.058, 0.012), vec3(0.15, 0.25, 0.045), smoothstep(0.42, 0.95, pile) * (0.4 + fine));
+      cushion = mix(cushion, vec3(0.2, 0.31, 0.045) * (0.25 + pile * pile * 1.3), growth.a * 0.5);
       diffuseColor.rgb = mix(diffuseColor.rgb, cushion, mossy);`)
       .replace('#include <roughnessmap_fragment>', `
       #include <roughnessmap_fragment>
@@ -108,6 +113,7 @@ export function sprigGeometry(leaves: number, tall: number): THREE.BufferGeometr
   const position: number[] = [];
   const normal: number[] = [];
   const colour: number[] = [];
+  const uv: number[] = [];
   const put = (x: number, y: number, z: number, nx: number, nz: number, r: number, g: number, b: number) => {
     position.push(x, y, z);
     const l = Math.hypot(nx * 0.55, 1, nz * 0.55);
@@ -135,30 +141,33 @@ export function sprigGeometry(leaves: number, tall: number): THREE.BufferGeometr
     put(...left, c, s, 0.42, 0.56, 0.17);
     put(...right, c, s, 0.42, 0.56, 0.17);
     put(...tip, c, s, 0.95, 1.05, 0.42);
+    uv.push(...LEAF_UV);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(colour, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   return g;
 }
-
-/** Leaves are thin: light both sides alike, by the way the cushion faces. */
-export const SOFT_NORMAL = 'vec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;';
 
 const LENGTHS = 16;
 /** Lower face, ledge, upper face, coping. Bare lengths are not drawn at all. */
 const BANDS = [0.42, 2.9, 5.2, 7.6, V1 - 0.4];
 
-export interface Sprigs { group: THREE.Group; /** Leave out the lengths of wall with no moss on them yet. */ sort(field: MossField): void }
+export interface Sprigs {
+  group: THREE.Group;
+  /** Leave out the lengths of wall with no moss on them yet, and thin the ones far from u, where a sprig is a pixel or two. */
+  sort(field: MossField, u: number): void;
+}
 
 export function buildSprigs(kit: Kit, wall: Wall, shared: Shared): Sprigs {
   const group = new THREE.Group();
-  const lengths: Array<{ mesh: THREE.Mesh; u0: number; u1: number; v0: number; v1: number }> = [];
+  const lengths: Array<{ mesh: THREE.InstancedMesh; all: number; u0: number; u1: number; v0: number; v1: number }> = [];
   const per = kit.quality === 'low' ? 24 : kit.quality === 'medium' ? 48 : 76;
   const spacing = 1 / Math.sqrt(per);
   const rand = makeRng(808);
-  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const material = leafMaterial(kit, 'blade', { roughness: 0.78 });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uField = shared.field;
     shader.uniforms.uTime = shared.time;
@@ -177,8 +186,7 @@ export function buildSprigs(kit: Kit, wall: Wall, shared: Shared): Sprigs {
       // Stand on the cushion, however deep it has grown under this sprig.
       transformed.y += smoothstep(0.25, 0.9, growth.r) * (0.035 + 0.13 * growth.g) / length(instanceMatrix[1].xyz);
       transformed.xz += vec2(sin(uTime * 1.7 + aPlace.x * 190.0), cos(uTime * 1.3 + aPlace.y * 60.0)) * uWind * 0.16 * position.y;`);
-    shader.fragmentShader = `uniform vec3 uPulseTint;\nvarying float vWave;\nuniform float uWet;\nvarying float vFresh;\n${shader.fragmentShader}`
-      .replace('#include <normal_fragment_begin>', SOFT_NORMAL)
+    shader.fragmentShader = `uniform vec3 uPulseTint;\nvarying float vWave;\nuniform float uWet;\nvarying float vFresh;\n${thin(shader.fragmentShader)}`
       .replace('#include <color_fragment>', `
       #include <color_fragment>
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.5, 1.35, 0.9), vFresh * 0.7);
@@ -236,24 +244,41 @@ export function buildSprigs(kit: Kit, wall: Wall, shared: Shared): Sprigs {
         tints.push(tint.r, tint.g, tint.b);
       }
     }
+    // In no order, so that any first part of them is an even, thinner covering.
     const count = places.length / 3;
+    const order = Array.from({ length: count }, (_, i) => i);
+    for (let i = count - 1; i > 0; i -= 1) {
+      const k = Math.floor(rand() * (i + 1));
+      const held = order[i];
+      order[i] = order[k];
+      order[k] = held;
+    }
+    const mixed = (from: number[], each: number): Float32Array => {
+      const out = new Float32Array(from.length);
+      order.forEach((old, i) => { for (let k = 0; k < each; k += 1) out[i * each + k] = from[old * each + k]; });
+      return out;
+    };
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', base.getAttribute('position'));
     g.setAttribute('normal', base.getAttribute('normal'));
     g.setAttribute('color', base.getAttribute('color'));
-    g.setAttribute('aPlace', new THREE.InstancedBufferAttribute(new Float32Array(places), 3));
+    g.setAttribute('uv', base.getAttribute('uv'));
+    g.setAttribute('aPlace', new THREE.InstancedBufferAttribute(mixed(places, 3), 3));
     const mesh = new THREE.InstancedMesh(g, material, count);
-    mesh.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(matrices), 16);
-    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(tints), 3);
+    mesh.instanceMatrix = new THREE.InstancedBufferAttribute(mixed(matrices, 16), 16);
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(mixed(tints, 3), 3);
     mesh.receiveShadow = true;
     mesh.computeBoundingSphere();
     group.add(mesh);
-    lengths.push({ mesh, u0: from, u1: from + wide, v0: low, v1: high });
+    lengths.push({ mesh, all: count, u0: from, u1: from + wide, v0: low, v1: high });
   }
   return {
     group,
-    sort(field) {
-      for (const l of lengths) l.mesh.visible = field.any(l.u0, l.u1, l.v0, l.v1);
+    sort(field, u) {
+      for (const l of lengths) {
+        l.mesh.visible = field.any(l.u0, l.u1, l.v0, l.v1);
+        l.mesh.count = Math.floor(l.all * mix(1, 0.34, smooth(4, 12, Math.max(l.u0 - u, u - l.u1))));
+      }
     },
   };
 }

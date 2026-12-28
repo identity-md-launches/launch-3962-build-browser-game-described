@@ -5,7 +5,8 @@
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import type { MossField } from './mossfield';
-import { SOFT_NORMAL, type Shared } from './mossy';
+import { flatUv, leafMaterial, thin } from './foliage';
+import type { Shared } from './mossy';
 import { clamp, makeRng, mix, noise2, smooth } from './noise';
 import { turfSurface } from './textures';
 import { landmarks, type Wall, type WallPoint } from './wall';
@@ -95,8 +96,9 @@ class Cutting {
     const spread = (Math.PI / petals) * 1.08;
     for (let i = 0; i < petals; i += 1) {
       const a = (i / petals) * Math.PI * 2;
-      this.tri(put(a, 0.08, 0), put(a - spread * 0.85, 0.72, 0.2), put(a + spread * 0.85, 0.72, 0.2), base, colour, colour, at, born, face);
-      this.tri(put(a - spread * 0.85, 0.72, 0.2), put(a, 1.02, 0.16), put(a + spread * 0.85, 0.72, 0.2), colour, colour, colour, at, born, face);
+      const root = put(a, 0.08, 0);
+      const rim: V3[] = [[-0.86, 0.58, 0.17], [-0.66, 0.88, 0.2], [-0.2, 1.0, 0.15], [0.2, 1.0, 0.15], [0.66, 0.88, 0.2], [0.86, 0.58, 0.17]].map(([turn, out, high]) => put(a + spread * turn, out, high));
+      for (let k = 0; k < rim.length - 1; k += 1) this.tri(root, rim[k], rim[k + 1], base, colour, colour, at, born, face);
     }
     for (let i = 0; i < 5; i += 1) this.tri(put((i / 5) * 6.283, 0.2, 0.1), put(((i + 1) / 5) * 6.283, 0.2, 0.1), put(0, 0, 0.26), heart, heart, heart, at, born, face);
   }
@@ -125,7 +127,7 @@ class Cutting {
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.colour, 3));
     g.setAttribute('aAnchor', new THREE.Float32BufferAttribute(this.anchor, 3));
     g.setAttribute('aBorn', new THREE.Float32BufferAttribute(this.born, 1));
-    return g;
+    return flatUv(g, 3.4);
   }
 }
 
@@ -283,14 +285,14 @@ export class Plants {
       const grow = new THREE.InstancedBufferAttribute(new Float32Array(ids.length), 1);
       grow.setUsage(THREE.DynamicDrawUsage);
       g.setAttribute('aGrow', grow);
-      const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+      const material = leafMaterial(kit, kind === 'strawberry' ? 'blade' : 'petal', { roughness: kind === 'strawberry' ? 0.5 : 0.6, relief: 0.7 });
       const shade = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
       const head = 'attribute vec3 aAnchor;\nattribute float aBorn;\nattribute float aGrow;\nuniform float uTime;\nuniform float uWind;\n';
       material.onBeforeCompile = (shader) => {
         shader.uniforms.uTime = this.shared.time;
         shader.uniforms.uWind = this.shared.wind;
         shader.vertexShader = head + shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n${OPENING}`);
-        shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', SOFT_NORMAL);
+        shader.fragmentShader = thin(shader.fragmentShader);
       };
       shade.onBeforeCompile = (shader) => {
         shader.uniforms.uTime = this.shared.time;

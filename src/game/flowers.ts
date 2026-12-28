@@ -1,6 +1,8 @@
 // Tiny flowers. Set in dry weather they stand as closed buds and wait. When it
 // rains they open, one after another, outward from the moss that made them.
 import * as THREE from 'three';
+import type { Kit } from '../platform/kit/types';
+import { flatUv, leafMaterial, thin } from './foliage';
 import { makeRng } from './noise';
 import type { Shared } from './mossy';
 import type { Wall, WallPoint } from './wall';
@@ -39,11 +41,20 @@ function geometry(): THREE.BufferGeometry {
     const a = (i / 6) * Math.PI * 2;
     const at = (turn: number, r: number, y: number) => [Math.cos(a + turn) * r, 1 + y, Math.sin(a + turn) * r];
     const root = at(0, 0.03, 0);
-    const left = at(-0.42, 0.3, 0.05);
-    const right = at(0.42, 0.3, 0.05);
-    const tip = at(0, 0.5, 0.0);
-    tri([root, right, left], [0.72, 0.95, 0.95], [0, 0.3, 0.3], 1);
-    tri([left, right, tip], [0.95, 0.95, 1.05], [0.3, 0.3, 0.5], 1);
+    // Narrow at the heart, broad at the shoulder, and round at the end.
+    const waistL = at(-0.36, 0.17, 0.03);
+    const waistR = at(0.36, 0.17, 0.03);
+    const wideL = at(-0.43, 0.36, 0.06);
+    const wideR = at(0.43, 0.36, 0.06);
+    const endL = at(-0.2, 0.49, 0.03);
+    const endR = at(0.2, 0.49, 0.03);
+    const tip = at(0, 0.52, 0.015);
+    tri([root, waistR, waistL], [0.7, 0.86, 0.86], [0, 0.17, 0.17], 1);
+    tri([waistL, waistR, wideR], [0.86, 0.86, 0.97], [0.17, 0.17, 0.36], 1);
+    tri([waistL, wideR, wideL], [0.86, 0.97, 0.97], [0.17, 0.36, 0.36], 1);
+    tri([wideL, wideR, endR], [0.97, 0.97, 1.04], [0.36, 0.36, 0.49], 1);
+    tri([wideL, endR, endL], [0.97, 1.04, 1.04], [0.36, 0.49, 0.49], 1);
+    tri([endL, endR, tip], [1.04, 1.04, 1.06], [0.49, 0.49, 0.5], 1);
   }
   const g = new THREE.BufferGeometry();
   const heart = new THREE.IcosahedronGeometry(0.085, 1).scale(1, 0.7, 1).translate(0, 1.03, 0);
@@ -53,7 +64,7 @@ function geometry(): THREE.BufferGeometry {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
   g.setAttribute('aFold', new THREE.Float32BufferAttribute(f, 2));
-  return g;
+  return flatUv(g, 1.6);
 }
 
 export class Flowers {
@@ -66,14 +77,14 @@ export class Flowers {
   /** Told each time a flower opens: how far along the scale it sits, and where. */
   onOpen: (order: number, at: THREE.Vector3) => void = () => {};
 
-  constructor(private readonly wall: Wall, shared: Shared) {
+  constructor(kit: Kit, private readonly wall: Wall, shared: Shared) {
     const g = geometry();
     this.state = new THREE.InstancedBufferAttribute(new Float32Array(MOST_FLOWERS * 2), 2);
     this.state.setUsage(THREE.DynamicDrawUsage);
     this.hue = new THREE.InstancedBufferAttribute(new Float32Array(MOST_FLOWERS * 3), 3);
     g.setAttribute('aState', this.state);
     g.setAttribute('aHue', this.hue);
-    const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0xffffff, emissiveIntensity: 0.0 });
+    const material = leafMaterial(kit, 'petal', { roughness: 0.55 });
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = shared.time;
       shader.uniforms.uWind = shared.wind;
@@ -85,8 +96,7 @@ export class Flowers {
         transformed.y += (1.0 - open) * aFold.x * 0.85 - open * open * aFold.x * 0.1;
         transformed *= aState.x;
         transformed.x += sin(uTime * 1.9 + instanceMatrix[3].x * 5.0 + instanceMatrix[3].y * 3.0) * (0.04 + uWind * 0.14) * position.y * aState.x;`);
-      shader.fragmentShader = `varying vec3 vHue;\n${shader.fragmentShader}`
-        .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize( vNormal );\nvec3 nonPerturbedNormal = normal;')
+      shader.fragmentShader = `varying vec3 vHue;\n${thin(shader.fragmentShader)}`
         .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vHue;');
     };
     this.mesh = new THREE.InstancedMesh(g, material, MOST_FLOWERS);

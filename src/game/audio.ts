@@ -10,6 +10,8 @@ export interface SoundState {
   rain: number;
   wind: number;
   night: number;
+  /** 0 at dawn, 1 at the first stars. */
+  day: number;
   speed: number;
   /** 0 to 1: how green the wall is. */
   green: number;
@@ -34,14 +36,28 @@ const note = (step: number): number => {
   const octave = Math.floor(step / 5);
   return ROOT * Math.pow(2, octave + PENTATONIC[((step % 5) + 5) % 5] / 12);
 };
-// Slow chords, in half tones from the root.
+// Slow chords, in half tones from the root. Open ones by day, darker and closer ones from evening on.
 const CHORDS: number[][] = [[-12, 7, 11, 14], [-15, 4, 9, 12], [-8, 4, 7, 14], [-7, 5, 9, 12]];
+const LATE: number[][] = [[-15, 0, 7, 11], [-7, 0, 4, 9], [-12, 4, 7, 14], [-17, 2, 7, 9]];
+/** Short phrases, as steps from where the tune has got to and when, in beats. */
+const PHRASES: Array<Array<[step: number, beat: number]>> = [
+  [[0, 0], [2, 1], [1, 2]], [[2, 0], [1, 1], [0, 2], [-1, 3.5]], [[0, 0], [1, 0.5], [3, 1.5]], [[4, 0], [2, 1.5]],
+  [[0, 0], [3, 1], [2, 1.5], [0, 3]], [[1, 0], [0, 2]], [[-1, 0], [0, 1], [2, 2], [4, 3], [3, 5]],
+];
 
 export function createSound(kit: Kit): Sound {
   const { ctx, out } = kit.audio;
+  // Many flowers can open in one moment: hold the loudest of it down.
+  const hold = ctx.createDynamicsCompressor();
+  hold.threshold.value = -16;
+  hold.knee.value = 12;
+  hold.ratio.value = 4;
+  hold.attack.value = 0.005;
+  hold.release.value = 0.3;
+  hold.connect(out);
   const dry = ctx.createGain();
   dry.gain.value = 0.9;
-  dry.connect(out);
+  dry.connect(hold);
 
   // An open garden with one wall in it: a short soft echo.
   const length = Math.floor(ctx.sampleRate * 2.4);
@@ -55,7 +71,7 @@ export function createSound(kit: Kit): Sound {
   const wet = ctx.createGain();
   wet.gain.value = 0.42;
   wet.connect(reverb);
-  reverb.connect(out);
+  reverb.connect(hold);
 
   const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
   const noise = noiseBuffer.getChannelData(0);
@@ -200,7 +216,20 @@ export function createSound(kit: Kit): Sound {
     }
   };
 
+  /** One drop heard by itself: a tick on stone, or a softer tap on a leaf. */
+  const raindrop = (when: number, loud: number): void => {
+    const side = Math.random() * 1.6 - 0.8;
+    if (Math.random() < 0.6) tone(1900 + Math.random() * 2600, when, 0.035 + Math.random() * 0.03, loud, { side, echo: 0.4, attack: 0.002 });
+    else { const f = 420 + Math.random() * 380; tone(f, when, 0.09, loud * 1.7, { to: f * 0.72, side, echo: 0.5, attack: 0.003 }); }
+  };
+  /** Far off, and never sudden. */
+  const thunder = (when: number): void => {
+    brush(when, 4.6, 120, 48, 0.2);
+    brush(when + 1.5, 3.4, 90, 60, 0.13);
+  };
+
   let blown = 0;
+  let raining = false;
   let nextOwl = 9;
   let nextBird = 1.5;
   let nextNote = 4;
@@ -227,6 +256,14 @@ export function createSound(kit: Kit): Sound {
       to(pad, 0.03 + state.green * 0.025, 2);
       warmth.frequency.setTargetAtTime(420 + 520 * (1 - state.night) * (1 - state.rain * 0.5), now, 2);
 
+      if (!raining && state.rain > 0.12) { raining = true; if (Math.random() < 0.7) thunder(now + 1.2); }
+      if (raining && state.rain < 0.05) {
+        // The last of it runs off, and the light comes back.
+        raining = false;
+        [4, 7, 9, 11, 14].forEach((s, i) => pluck(note(s), now + 0.3 + i * 0.34, 0.022, (i - 2) * 0.22));
+      }
+      if (Math.random() < dt * 15 * state.rain) raindrop(now + Math.random() * 0.04, 0.005 + Math.random() * 0.014);
+
       nextBird -= dt * (1 - state.rain * 0.92) * (1 - Math.min(1, state.night * 1.3));
       if (nextBird <= 0) { bird(now + 0.02); nextBird = 0.7 + Math.random() * 4.5; }
       nextOwl -= dt * state.night;
@@ -239,15 +276,24 @@ export function createSound(kit: Kit): Sound {
       if (nextChord <= 0) {
         nextChord = 15;
         chord = (chord + 1) % CHORDS.length;
-        voices.forEach((v, i) => v.frequency.setTargetAtTime(ROOT * Math.pow(2, CHORDS[chord][i] / 12), now, 1.6));
+        const steps = (state.day > 0.8 ? LATE : CHORDS)[chord];
+        voices.forEach((v, i) => v.frequency.setTargetAtTime(ROOT * Math.pow(2, steps[i] / 12), now, 1.6));
       }
       nextNote -= dt;
       if (nextNote <= 0) {
         // The tune wanders by small steps, and has more to say as the wall greens.
-        walk = Math.max(3, Math.min(12, walk + Math.round((Math.random() - 0.5) * 4)));
-        pluck(note(walk), now + 0.02, 0.028, Math.random() * 0.8 - 0.4);
-        if (Math.random() < 0.4) pluck(note(walk + 2), now + 0.42, 0.018, Math.random() * 0.8 - 0.4);
-        nextNote = 2.6 + Math.random() * 5 * (1.2 - Math.min(0.7, state.green * 1.4));
+        const late = state.day > 0.8;
+        walk = Math.max(late ? 0 : 3, Math.min(late ? 7 : 11, walk + Math.round((Math.random() - 0.5) * 4)));
+        const phrase = PHRASES[Math.floor(Math.random() * PHRASES.length)];
+        const beat = (late ? 0.62 : 0.44) + state.rain * 0.12;
+        const side = Math.random() * 0.8 - 0.4;
+        let last = 0;
+        for (const [step, at] of phrase) {
+          pluck(note(walk + step), now + 0.02 + at * beat, 0.027 * (at === 0 ? 1 : 0.76), side + step * 0.06);
+          last = at * beat;
+        }
+        if (Math.random() < 0.35) pluck(note(walk - 5), now + 0.02, 0.02, -side);
+        nextNote = last + 2.8 + Math.random() * 4.6 * (1.2 - Math.min(0.7, state.green * 1.4));
       }
     },
     play(name) {

@@ -66,12 +66,12 @@ export function setup(kit: Kit): Game {
   scene.add(buildWallMesh(kit, wall, shared), sprigs.group, buildGarden(kit, wall, shared));
   const patch = buildPatch(kit, shared);
   const snail = new Snail(kit, wall);
-  const flowers = new Flowers(wall, shared);
-  const springs = new Springs(wall, shared);
+  const flowers = new Flowers(kit, wall, shared);
+  const springs = new Springs(kit, wall, shared);
   const finds = new Finds(kit, wall);
   const air = new Air(kit, wall);
   const plants = new Plants(kit, wall, shared);
-  const seeds = new Seeds();
+  const seeds = new Seeds(kit);
   const visitors = new Visitors(kit, wall);
   const fireflies = new Fireflies(wall, air);
   const aims = new Aims();
@@ -256,7 +256,7 @@ export function setup(kit: Kit): Game {
     shared.wind.value = 0.22 + sky.cloud * 0.35 + 0.12 * Math.sin(clock * 0.21);
     field.update(dt, sky.rain);
     sorted -= dt;
-    if (sorted <= 0) { sorted = 0.4; sprigs.sort(field); }
+    if (sorted <= 0) { sorted = 0.4; sprigs.sort(field, u); }
     flowers.update(dt, sky.rain, u, v);
     springs.update(dt, clock);
     finds.update(dt);
@@ -266,7 +266,7 @@ export function setup(kit: Kit): Game {
     shared.pulse.value.w = pulsePower * (1 - smooth(0.15, 1.2, pulseAge));
     picture.glow.value = smooth(0.72, 0.88, day) * (1 - smooth(0.93, 1, day)) + (1 - smooth(0, 0.12, day)) * 0.7;
     picture.quiet.value += ((playing ? 1 - smooth(0.96, 0.99, day) : 0) - picture.quiet.value) * ease(2, dt);
-    kit.renderer.toneMappingExposure = 1.02 + sky.night * 0.65;
+    kit.renderer.toneMappingExposure = 1.2 + 0.18 * smooth(0.76, 0.9, day) + sky.night * 0.42;
     scene.environmentIntensity = 0.32 * (1 - sky.night * 0.6);
     surgeGlow = Math.max(0, surgeGlow - dt * 1.6);
     seat(patch.group, wall, u, v, heading, 0.08, ease(7, dt));
@@ -302,7 +302,7 @@ export function setup(kit: Kit): Game {
     const rest = lights > 1 ? `with ${lights} fireflies over its door` : lights === 1 ? 'with a firefly over its door' : 'and the stone is cool';
     kit.end({
       won: true,
-      title: aims.met === aims.all.length ? 'As good a day as moss can have' : abed ? 'Goodnight, snail' : blooms >= 40 ? 'The wall is in flower' : 'A good day for moss',
+      title: aims.met === aims.all.length ? 'A perfect day for moss' : abed ? 'Goodnight, snail' : blooms >= 40 ? 'The wall is in flower' : 'A good day for moss',
       reason: abed
         ? `The snail is asleep, ${rest}. The wall is greener than it was at dawn.`
         : `The sun is down${lights > 0 ? `, and ${lights === 1 ? 'a firefly hangs' : `${lights} fireflies hang`} over the snail\'s hollow` : ' and the stone is cool'}. The wall is greener than it was at dawn.`,
@@ -322,7 +322,8 @@ export function setup(kit: Kit): Game {
     layDay(4);
     u = -4.6;
     v = landmarks.lowerTop(u) + 0.55;
-    day = 0.13;
+    // Just after the first shower: sun on wet stone, and a rainbow behind.
+    day = showers[0].to + 0.042;
     for (let i = 0; i < 46; i += 1) {
       const uu = -4 + (random() - 0.5) * 12;
       field.grow(uu, clamp(landmarks.lowerTop(uu) + 0.7 + (random() - 0.6) * 4.6, 0.6, 9), 0.6 + random() * 1.5, 1, 0.5 + random() * 0.5);
@@ -343,6 +344,7 @@ export function setup(kit: Kit): Game {
   };
   dress();
   live(0.016, 0, 0);
+  picture.warm(kit.renderer);
 
   const game: Game = {
     scene,
@@ -629,7 +631,7 @@ export function setup(kit: Kit): Game {
       // The last look back is at the snail's door, if there is something to see there.
       const homing = snail.mood === 'abed' || fireflies.count('door') > 0 ? smooth(0, 0.6, closing) : 0;
       follow.place(mix(u, HOME.u, homing), mix(v, HOME.v, homing), dt, false, 1 + closing * (homing > 0 ? 0.75 : 1.7), 0, closing * 0.1);
-      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, speed: creeping, green: field.share, bees: visitors.hum });
+      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, day, speed: creeping, green: field.share, bees: visitors.hum });
 
       // One line at a time, in order.
       speaking -= dt;
@@ -682,7 +684,7 @@ export function setup(kit: Kit): Game {
       follow.yaw = Math.sin(title * 0.07) * 0.32 * sway + (ended ? 0 : 0.14);
       follow.pitch = Math.sin(title * 0.05 + 1) * 0.05 * sway;
       follow.place(u, v, dt, false, ended ? 2.7 : wide ? 0.92 : 1.05, wide ? (ended ? 3.6 : 1.5) : 0, ended ? 0.1 : 0);
-      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, speed: 0, green: field.share, bees: visitors.hum });
+      sound.update(dt, { rain: sky.rain, wind: shared.wind.value, night: sky.night, day, speed: 0, green: field.share, bees: visitors.hum });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {

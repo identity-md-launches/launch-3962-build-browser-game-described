@@ -1,7 +1,7 @@
 // Every surface in the game is painted here, in code, when the game starts.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
-import { clamp, fbmField, makeRng } from './noise';
+import { clamp, fbmField, makeRng, smooth } from './noise';
 
 function finish(canvas: HTMLCanvasElement, repeat: boolean, colour: boolean): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas);
@@ -19,6 +19,17 @@ function context(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 }
 
 export interface Surface { map: THREE.CanvasTexture; bump: THREE.CanvasTexture }
+
+const painted = new Map<string, Surface>();
+/**
+ * Paint a surface once, however many things are covered in it. Each caller gets
+ * a texture of its own to repeat as it likes, over the same picture.
+ */
+function shared(name: string, paint: () => Surface): Surface {
+  let made = painted.get(name);
+  if (!made) { made = paint(); painted.set(name, made); }
+  return { map: made.map.clone(), bump: made.bump.clone() };
+}
 
 /** Paint a tiling surface from a rule that turns noise into a colour and a height, each 0 to 1. */
 function surface(kit: Kit, size: number, rule: (i: number, x: number, y: number, out: number[]) => void): Surface {
@@ -50,7 +61,8 @@ function surface(kit: Kit, size: number, rule: (i: number, x: number, y: number,
 }
 
 /** Old limestone: grain, pits, and pale rounds of lichen. Multiplies the colour of each stone. */
-export function stoneSurface(kit: Kit): Surface {
+export const stoneSurface = (kit: Kit): Surface => shared('stone', () => paintStone(kit));
+function paintStone(kit: Kit): Surface {
   const size = 512;
   const body = fbmField(size, 5, 6, 12);
   const grain = fbmField(size, 64, 3, 29);
@@ -70,7 +82,8 @@ export function stoneSurface(kit: Kit): Surface {
 }
 
 /** Turf seen from above, for the ground under the grass. */
-export function turfSurface(kit: Kit): Surface {
+export const turfSurface = (kit: Kit): Surface => shared('turf', () => paintTurf(kit));
+function paintTurf(kit: Kit): Surface {
   const size = 256;
   const body = fbmField(size, 5, 5, 91);
   const grain = fbmField(size, 48, 2, 93);
@@ -85,7 +98,8 @@ export function turfSurface(kit: Kit): Surface {
 }
 
 /** Ridged bark. */
-export function barkSurface(kit: Kit): Surface {
+export const barkSurface = (kit: Kit): Surface => shared('bark', () => paintBark(kit));
+function paintBark(kit: Kit): Surface {
   const size = 256;
   const body = fbmField(size, 6, 5, 131);
   const wide = fbmField(size, 3, 3, 137);
@@ -100,7 +114,8 @@ export function barkSurface(kit: Kit): Surface {
 }
 
 /** Leaves in a mass, for bushes and tree crowns. */
-export function leafSurface(kit: Kit): Surface {
+export const leafSurface = (kit: Kit): Surface => shared('leaf', () => paintLeaf(kit));
+function paintLeaf(kit: Kit): Surface {
   const size = 256;
   const canvas = kit.canvas2d(size, size);
   const heights = kit.canvas2d(size, size);
@@ -133,8 +148,60 @@ export function leafSurface(kit: Kit): Surface {
   return { map: finish(canvas, true, true), bump: finish(heights, true, false) };
 }
 
+/** One leaf from root to tip: a pale rib, veins running out from it, and fine fibres. Multiplies the leaf's own colour. */
+export const bladeSurface = (kit: Kit): Surface => shared('blade', () => paintBlade(kit));
+function paintBlade(kit: Kit): Surface {
+  const size = 128;
+  const body = fbmField(size, 7, 4, 310);
+  const fibre = fbmField(size, 32, 2, 311);
+  return surface(kit, size, (i, x, y, out) => {
+    const across = Math.abs(x / size - 0.5) * 2;
+    const rib = Math.exp(-((across / 0.09) ** 2));
+    const vein = 0.5 + 0.5 * Math.cos((y / size + across * 0.28) * Math.PI * 22);
+    const edge = smooth(0.75, 1, across);
+    const s = 0.8 + rib * 0.16 + (vein ** 5) * 0.12 + (body[i] - 0.5) * 0.36 + (fibre[i] - 0.5) * 0.16 - edge * 0.12;
+    out[0] = s * 1.02;
+    out[1] = s;
+    out[2] = s * 0.94;
+    out[3] = 0.4 + rib * 0.45 + (vein ** 3) * 0.22 + (body[i] - 0.5) * 0.4;
+  });
+}
+
+/** A petal: soft lines from the heart outward, a little deeper at the root. */
+export const petalSurface = (kit: Kit): Surface => shared('petal', () => paintPetal(kit));
+function paintPetal(kit: Kit): Surface {
+  const size = 128;
+  const body = fbmField(size, 5, 4, 320);
+  return surface(kit, size, (i, x, y, out) => {
+    const across = x / size - 0.5;
+    const along = y / size;
+    const line = 0.5 + 0.5 * Math.cos((across / (0.35 + along * 0.65)) * Math.PI * 17 + (body[i] - 0.5) * 2);
+    const s = 0.86 + along * 0.1 - (line ** 4) * 0.13 * (1 - along * 0.6) + (body[i] - 0.5) * 0.16;
+    out[0] = s * 1.01;
+    out[1] = s * (0.95 + along * 0.05);
+    out[2] = s * (0.96 + along * 0.04);
+    out[3] = 0.6 - (line ** 3) * 0.4 + body[i] * 0.2;
+  });
+}
+
+/** Down: the nap of a bee's coat, a butterfly's scales, the fluff of a seed. */
+export const downSurface = (kit: Kit): Surface => shared('down', () => paintDown(kit));
+function paintDown(kit: Kit): Surface {
+  const size = 128;
+  const nap = fbmField(size, 32, 2, 330);
+  const body = fbmField(size, 6, 3, 331);
+  return surface(kit, size, (i, _x, _y, out) => {
+    const s = 0.84 + (nap[i] - 0.5) * 0.5 + (body[i] - 0.5) * 0.24;
+    out[0] = s;
+    out[1] = s * 0.985;
+    out[2] = s * 0.96;
+    out[3] = nap[i];
+  });
+}
+
 /** Bands and growth lines around a snail's shell. */
-export function shellSurface(kit: Kit): Surface {
+export const shellSurface = (kit: Kit): Surface => shared('shell', () => paintShell(kit));
+function paintShell(kit: Kit): Surface {
   const size = 256;
   const body = fbmField(size, 8, 4, 210);
   return surface(kit, size, (i, x, y, out) => {

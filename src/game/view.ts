@@ -73,6 +73,8 @@ export class Follow {
 }
 
 export interface Picture {
+  /** Make every shader now, the ones for rain and dusk too, so nothing stutters when it first appears. */
+  warm(renderer: THREE.WebGLRenderer): void;
   render(renderer: THREE.WebGLRenderer): void;
   /** 0 to 1: the warmth of low sun. */
   glow: { value: number };
@@ -136,6 +138,11 @@ export function buildPicture(kit: Kit, scene: THREE.Scene, camera: THREE.Perspec
   return {
     glow,
     quiet,
+    warm(renderer) {
+      if (kit.quality !== 'low') renderer.setRenderTarget(target);
+      renderer.compile(scene, camera);
+      renderer.setRenderTarget(null);
+    },
     render(renderer) {
       veil.visible = kit.quality === 'low';
       if (kit.quality === 'low') { renderer.render(scene, camera); return; }

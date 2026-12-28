@@ -5,12 +5,13 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Kit } from '../platform/kit/types';
+import { flatUv, leafMaterial } from './foliage';
 import type { Flower, Flowers } from './flowers';
 import { clamp, ease, noise2, smooth } from './noise';
 import type { Plants } from './plants';
 import { seat } from './seat';
 import type { Seeds } from './seeds';
-import { barkSurface } from './textures';
+import { barkSurface, bladeSurface, downSurface } from './textures';
 import { landmarks, type Wall, type WallPoint } from './wall';
 
 const BEES = 6;
@@ -32,7 +33,6 @@ function paint(g: THREE.BufferGeometry, rule: (x: number, y: number, z: number) 
   const c = new Float32Array(at.count * 3);
   for (let i = 0; i < at.count; i += 1) c.set(rule(at.getX(i), at.getY(i), at.getZ(i)), i * 3);
   g.setAttribute('color', new THREE.BufferAttribute(c, 3));
-  g.deleteAttribute('uv');
   return g;
 }
 
@@ -60,7 +60,7 @@ function wing(points: Array<[number, number]>, colour: (r: number, edge: number)
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
-  return g;
+  return flatUv(g, 1.2);
 }
 
 /** A bird against the sky: long bent wings that beat, and a forked tail. */
@@ -80,7 +80,7 @@ function flier(): THREE.BufferGeometry {
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
   g.setAttribute('aBeat', new THREE.Float32BufferAttribute(beat, 1));
-  return g;
+  return flatUv(g, 1.5);
 }
 
 export class Visitors {
@@ -111,14 +111,15 @@ export class Visitors {
 
   constructor(kit: Kit, private readonly wall: Wall) {
     const fur = barkSurface(kit);
-    this.beeMesh = new THREE.InstancedMesh(beeBody(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }), BEES);
+    const down = downSurface(kit);
+    this.beeMesh = new THREE.InstancedMesh(beeBody(), new THREE.MeshStandardMaterial({ map: down.map, bumpMap: down.bump, bumpScale: 2, vertexColors: true, roughness: 0.92 }), BEES);
     this.beeMesh.castShadow = true;
     const blur = wing([[0.1, 0.32], [0.5, 0.42], [1.1, 0.3], [1.3, 0], [1.05, -0.3], [0.45, -0.32], [0.1, -0.15]], () => [0.9, 0.95, 1]);
-    this.beeWings = new THREE.InstancedMesh(blur, new THREE.MeshStandardMaterial({ color: 0xe8f2ff, transparent: true, opacity: 0.42, side: THREE.DoubleSide, roughness: 0.2, depthWrite: false }), BEES * 2);
+    this.beeWings = new THREE.InstancedMesh(blur, new THREE.MeshStandardMaterial({ map: bladeSurface(kit).map, color: 0xe8f2ff, transparent: true, opacity: 0.42, side: THREE.DoubleSide, roughness: 0.2, depthWrite: false }), BEES * 2);
     const tortoise = wing([[0.02, 0.75], [0.5, 1.02], [0.98, 0.95], [0.86, 0.4], [0.66, 0.08], [0.82, -0.32], [0.62, -0.78], [0.26, -0.82], [0.02, -0.4]], (r, edge) => (edge > 0.9 ? [0.1, 0.07, 0.06] : r > 0.55 && r < 0.68 ? [1, 0.78, 0.3] : [1, 0.42 - r * 0.12, 0.08]));
-    this.wings = new THREE.InstancedMesh(tortoise, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0xffffff, emissiveIntensity: 0 }), BUTTERFLIES * 2);
+    this.wings = new THREE.InstancedMesh(tortoise, leafMaterial(kit, 'down', { roughness: 0.7 }), BUTTERFLIES * 2);
     this.wings.castShadow = true;
-    const slate = new THREE.MeshLambertMaterial({ color: 0x20283c, side: THREE.DoubleSide });
+    const slate = new THREE.MeshStandardMaterial({ map: down.map, color: 0x20283c, side: THREE.DoubleSide, roughness: 0.6 });
     slate.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.beating.uTime;
       shader.uniforms.uRate = this.beating.uRate;
@@ -134,18 +135,18 @@ export class Visitors {
     for (let i = 0; i < BUTTERFLIES; i += 1) this.butterflies.push({ at: new THREE.Vector3(), heading: 0, seed: i * 5.1, here: 0 });
 
     // The wren: a round brown bird with a cocked tail.
-    const coat = (r: number, g: number, b: number) => new THREE.MeshStandardMaterial({ map: fur.map, bumpMap: fur.bump, bumpScale: 0.8, color: new THREE.Color(r, g, b), roughness: 0.85 });
-    const brown = coat(1.75, 1.15, 0.74);
-    const pale = coat(4.2, 3.8, 3.3);
+    const coat = (r: number, g: number, b: number) => new THREE.MeshStandardMaterial({ map: down.map, bumpMap: fur.bump, bumpScale: 0.6, color: new THREE.Color(r, g, b), roughness: 0.88 });
+    const brown = coat(0.5, 0.29, 0.15);
+    const pale = coat(0.86, 0.74, 0.58);
     const add = (to: THREE.Group, g: THREE.BufferGeometry, m: THREE.Material): THREE.Mesh => { const mesh = new THREE.Mesh(g, m); mesh.castShadow = true; mesh.receiveShadow = true; to.add(mesh); return mesh; };
     add(this.wren, new THREE.SphereGeometry(0.3, 22, 16).scale(0.88, 0.92, 1.18).rotateX(-0.3).translate(0, 0.42, 0), brown);
     add(this.wren, new THREE.SphereGeometry(0.255, 20, 14).scale(0.86, 0.9, 1.02).translate(0, 0.37, 0.095), pale);
     for (const s of [-1, 1]) {
-      add(this.wren, new THREE.SphereGeometry(0.2, 14, 10).scale(0.3, 0.72, 1.28).rotateX(-0.35).translate(s * 0.235, 0.45, -0.07), coat(1.15, 0.7, 0.42));
-      const leg = add(this.wren, new THREE.CylinderGeometry(0.012, 0.014, 0.24, 5).translate(s * 0.09, 0.1, 0.02), coat(1.6, 1.2, 0.95));
+      add(this.wren, new THREE.SphereGeometry(0.2, 14, 10).scale(0.3, 0.72, 1.28).rotateX(-0.35).translate(s * 0.235, 0.45, -0.07), coat(0.32, 0.17, 0.09));
+      const leg = add(this.wren, new THREE.CylinderGeometry(0.012, 0.014, 0.24, 5).translate(s * 0.09, 0.1, 0.02), coat(0.45, 0.3, 0.22));
       leg.receiveShadow = false;
     }
-    this.wrenTail = add(this.wren, new THREE.BoxGeometry(0.13, 0.03, 0.34).translate(0, 0, -0.16), coat(1.15, 0.7, 0.42));
+    this.wrenTail = add(this.wren, new THREE.BoxGeometry(0.13, 0.03, 0.34).translate(0, 0, -0.16), coat(0.32, 0.17, 0.09));
     this.wrenTail.position.set(0, 0.52, -0.28);
     add(this.wrenHead, new THREE.SphereGeometry(0.195, 18, 14), brown);
     for (const s of [-1, 1]) {
@@ -153,7 +154,7 @@ export class Visitors {
       eye.receiveShadow = false;
       add(this.wrenHead, new THREE.SphereGeometry(0.06, 8, 6).scale(0.5, 0.35, 1.7).rotateX(0.15).translate(s * 0.148, 0.1, 0.07), pale);
     }
-    add(this.wrenHead, new THREE.ConeGeometry(0.03, 0.17, 6).rotateX(Math.PI / 2 + 0.12).translate(0, 0, 0.255), coat(0.8, 0.65, 0.5));
+    add(this.wrenHead, new THREE.ConeGeometry(0.03, 0.17, 6).rotateX(Math.PI / 2 + 0.12).translate(0, 0, 0.255), coat(0.22, 0.17, 0.13));
     this.wrenHead.position.set(0, 0.66, 0.2);
     this.wren.add(this.wrenHead);
     this.group.add(this.wren);

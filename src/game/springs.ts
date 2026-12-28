@@ -3,9 +3,11 @@
 // uncurls beside it and the stone below turns green by itself.
 import * as THREE from 'three';
 import { fernMaterial, frondGeometry } from './garden';
+import type { Kit } from '../platform/kit/types';
 import type { MossField } from './mossfield';
 import type { Shared } from './mossy';
 import { clamp, smooth, type Rng } from './noise';
+import { petalSurface } from './textures';
 import { landmarks, type Wall, type WallPoint } from './wall';
 
 export interface Spring { u: number; v: number; run: number; /** Water is coming through. Some only start after rain. */ running: boolean; joined: boolean; age: number; at: THREE.Vector3; ferns: number }
@@ -28,12 +30,12 @@ export class Springs {
   /** A drop has reached the end of its run. */
   onDrip: (spring: Spring) => void = () => {};
 
-  constructor(private readonly wall: Wall, shared: Shared) {
+  constructor(kit: Kit, private readonly wall: Wall, shared: Shared) {
     const most = PLACES.length * EACH;
-    const water = new THREE.MeshPhysicalMaterial({ color: 0xb9d9e6, roughness: 0.04, transparent: true, opacity: 0.42, envMapIntensity: 6, clearcoat: 1, emissive: 0x86b6c8, emissiveIntensity: 0.1 });
+    const water = new THREE.MeshPhysicalMaterial({ bumpMap: petalSurface(kit).bump, bumpScale: 0.15, color: 0xb9d9e6, roughness: 0.04, transparent: true, opacity: 0.42, envMapIntensity: 6, clearcoat: 1, emissive: 0x86b6c8, emissiveIntensity: 0.1 });
     this.drops = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 12, 9), water, most);
     this.drops.frustumCulled = false;
-    this.ferns = new THREE.InstancedMesh(frondGeometry(), fernMaterial(shared), PLACES.length * FRONDS);
+    this.ferns = new THREE.InstancedMesh(frondGeometry(), fernMaterial(kit, shared), PLACES.length * FRONDS);
     this.ferns.frustumCulled = false;
     this.ferns.castShadow = true;
     const tint = new THREE.Color();

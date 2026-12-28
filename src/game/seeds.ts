@@ -2,8 +2,10 @@
 // standing over the petals. The moss takes it up by creeping near, carries it in
 // its cups, and lets it go again over a pocket of earth.
 import * as THREE from 'three';
+import type { Kit } from '../platform/kit/types';
 import type { Air } from './air';
 import type { Flower } from './flowers';
+import { flatUv, leafMaterial } from './foliage';
 import { ease, smooth } from './noise';
 
 const MOST = 24;
@@ -41,7 +43,7 @@ function tuft(): THREE.BufferGeometry {
   g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
-  return g;
+  return flatUv(g, 2);
 }
 
 export class Seeds {
@@ -54,8 +56,8 @@ export class Seeds {
   private readonly turn = new THREE.Quaternion();
   private readonly up = new THREE.Vector3(0, 1, 0);
 
-  constructor() {
-    this.mesh = new THREE.InstancedMesh(tuft(), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0xc88a28, emissiveIntensity: 0.6 }), MOST);
+  constructor(kit: Kit) {
+    this.mesh = new THREE.InstancedMesh(tuft(), leafMaterial(kit, 'down', { roughness: 0.9, emissive: 0xc88a28, emissiveIntensity: 0.6 }), MOST);
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
   }
